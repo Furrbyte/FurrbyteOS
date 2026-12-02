@@ -13,6 +13,7 @@ All significant architectural and security decisions in Furrbyte Linux are docum
 | [ADR-0005](ADR-0005-wsl2-debian-podman-build-host.md) | WSL2 Debian + Rootless Podman Build Host on NVMe `E:` | Accepted | `WSL2 (Debian)` on `E:\FurrbyteLinux\wsl`, native ext4 workspace, rootless Podman |
 | [ADR-0006](ADR-0006-unsigned-source-verification-policy.md) | Unsigned Source Verification and Provenance Policy | Accepted | Per-entry `provenance_*` & `gpg_fingerprint` pinning; approved alternative checks for unsigned upstreams |
 | [ADR-0007](ADR-0007-implementation-stack-and-rust-for-furpkg.md) | Implementation Stack and Rust for `furpkg` | Accepted (Core Stack) | Keep `furrbyte_build` on Python 3; accept Rust (`1.93.1` offline bootstrap verified) for `libfur`/`furpkg`/`furrepo`; SQLite FS protocol, Qt 6 GUI IPC & installer backend remain Open |
+| [ADR-0008](ADR-0008-furpkg-format-state-store-and-fs-transactions.md) | `.fur` v1 Format, SQLite State Store & FS Transactions | Accepted (M3 Experimental) | Canonical `.fur` v1 (`tar.zst` + `.FURINFO.toml` + `.FURFILES.sha256` + Ed25519), bundled SQLite `state.db`, `flock` + two-phase WAL FS journal & deterministic `recover` |
 
 ---
 

@@ -1,16 +1,17 @@
 # Package Manager (`package-manager/`)
 
-**Target Milestone:** M3 — `furpkg` (Design specs drafted in M1.0)  
-**Status:** Planned — Not implemented
+**Target Milestones:** M3 (`libfur`, `furpkg`), M4 (`furrepo`)  
+**Status:** M3.0–M3.2 Implemented & Tested (`libfur`, `furpkg`); M4 (`furrepo`) Next
 
-## Responsibility
+## Workspace Layout
 
-Native Furrbyte package ecosystem:
-- `furpkg/` — Package manager CLI
-- `furbuild/` — Recipe-to-`.fur` builder
-- `furrepo/` — Signed repository management
-- `furverify/` — Ed25519 signature and SHA-256 verification
-- `libfur/` — Shared package & transaction library
-- `tests/` — Package manager unit and integration tests
+- `Cargo.toml` / `Cargo.lock` — Rust workspace (compiled offline with Furrbyte target `rustc 1.93.1` using external `$WS/cache/cargo-vendor/package-manager`).
+- [`libfur/`](libfur/Cargo.toml) — Authoritative Rust library implementing:
+  - Experimental `.fur` v1 deterministic Zstandard tar format (`ADR-0008`), `.FURINFO.toml`, canonical `.FURFILES.sha256`, and Ed25519 `.FURSIGN.ed25519` signing/verification.
+  - Path normalization, reserved-path blocking (`var/lib/furpkg`), symlink-escape rejection, resource limits, and privileged-mode guards.
+  - Non-SemVer version/release comparison (`FurVersion`, `DependencySpec`), deterministic dependency/conflict/reverse-dep planner.
+  - Bundled SQLite 3 state store (`state.db`), exclusive `flock`, two-phase write-ahead filesystem transaction journal (`PREPARED` -> `APPLYING` -> `COMMITTED`), config file `.furnew` preservation, declarative triggers, and crash `recover`.
+- [`furpkg/`](furpkg/Cargo.toml) — Thin CLI (`pack`, `inspect`, `verify`, `init`, `install`, `upgrade`, `remove`, `list`, `info`, `verify-installed`, `recover`, `keygen`).
+- `furrepo/` — Planned for M4 (TUF-signed development repository publisher & client).
 
-See design specifications under `docs/packaging/`. No runtime package manager code is implemented yet.
+See [`ADR-0008`](../docs/architecture/design-decisions/ADR-0008-furpkg-format-state-store-and-fs-transactions.md) and [`docs/packaging/package-format.md`](../docs/packaging/package-format.md).

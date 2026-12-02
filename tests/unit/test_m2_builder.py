@@ -253,3 +253,20 @@ def test_cache_key_changes_with_inputs_and_manifest_normalizes_owner(tmp_path: P
     cmp_res = compare_m2_manifests(m1, m2)
     assert cmp_res["reproducible_bit_for_bit"] is True
     assert cmp_res["sha256_diff_count"] == 0
+
+
+def test_render_furinfo_toml_matches_libfur_schema() -> None:
+    import tomllib
+    from furrbyte_build.m2_builder import render_furinfo_toml
+
+    repo_root = Path(__file__).resolve().parents[2]
+    recipe = load_package_recipe(repo_root / "packages" / "core" / "gzip" / "recipe.toml")
+    rendered = render_furinfo_toml(recipe, include_runtime_deps=True)
+    parsed = tomllib.loads(rendered)
+    assert parsed["schema_version"] == 1
+    assert parsed["name"] == "gzip"
+    assert parsed["version"] == "1.14"
+    assert parsed["release"] == 1
+    assert parsed["architecture"] == "x86_64"
+    assert parsed["dependencies"] == ["glibc", "bash"]
+    assert parsed["build_epoch"] == 1744156800

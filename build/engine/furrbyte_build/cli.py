@@ -13,6 +13,7 @@ from furrbyte_build.m2_builder import (
     build_package,
     compare_m2_manifests,
     fetch_package_sources,
+    pack_m2_staging_to_fur,
 )
 from furrbyte_build.manifest import validate_manifests
 from furrbyte_build.system_builder import (
@@ -216,6 +217,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("manifest_b", type=Path, help="Second file-manifest.json.")
     p_cmp.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
     p_cmp.add_argument("--report", type=Path, default=None, help="Write JSON report to file.")
+
+    # pack-package (M3.0 Python -> Rust furpkg handoff)
+    p_pack = subparsers.add_parser("pack-package", help="Pack an M2 staging directory into .fur via Rust furpkg.")
+    p_pack.add_argument("--recipe", type=Path, required=True, help="Path to package recipe.toml.")
+    p_pack.add_argument("--staging", type=Path, required=True, help="M2 staging directory.")
+    p_pack.add_argument("--output", type=Path, required=True, help="Output .fur archive path.")
+    p_pack.add_argument("--furpkg", type=Path, required=True, help="Path to compiled furpkg binary.")
+    p_pack.add_argument("--sign-key", type=Path, default=None, help="Optional dev Ed25519 private key JSON.")
+    p_pack.add_argument("--no-runtime-deps", action="store_true", help="Omit recipe runtime dependencies (standalone M3.0 test mode).")
+    p_pack.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
+    p_pack.add_argument("--report", type=Path, default=None, help="Write JSON report to file.")
 
     return parser
 
@@ -558,5 +570,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"sha256_diffs={payload['sha256_diff_count']}, meta_diffs={payload['metadata_diff_count']})"
             )
         return 0 if payload["reproducible_bit_for_bit"] else 2
+
+    if args.command == "pack-package":
+        payload = pack_m2_staging_to_fur(
+            args.recipe,
+            args.staging,
+            args.output,
+            furpkg_bin=args.furpkg,
+            sign_key=args.sign_key,
+            include_runtime_deps=not args.no_runtime_deps,
+        )
+        _write_report(args.report, payload)
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"Pack Package ({payload['package_id']}): PASS -> {payload['output_path']} "
+                f"(files={payload['file_count']}, sha256={payload['archive_sha256']})"
+            )
+        return 0
 
     return 2

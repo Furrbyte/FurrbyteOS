@@ -1,0 +1,12 @@
+[package]
+name = "furpkg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Furrbyte Linux native package manager CLI"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+libfur = { path = "../libfur" }
+serde_json = "1"
+toml = "0.8"

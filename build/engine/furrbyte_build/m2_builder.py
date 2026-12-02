@@ -1028,3 +1028,97 @@ def build_package(
 
     _host_unshare_rm_tree(tmp_run_dir)
     return report_obj
+
+
+def _toml_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return f'"{escaped}"'
+
+
+def _toml_str_list(items: list[str]) -> str:
+    return "[" + ", ".join(_toml_quote(item) for item in items) + "]"
+
+
+def render_furinfo_toml(
+    recipe: PackageRecipe,
+    *,
+    include_runtime_deps: bool = True,
+    conflicts: list[str] | None = None,
+    provides: list[str] | None = None,
+    replaces: list[str] | None = None,
+    config_files: list[str] | None = None,
+    triggers: list[str] | None = None,
+) -> str:
+    """Render `.FURINFO.toml` metadata from a declarative M2 `PackageRecipe` for `furpkg pack`."""
+    arch = "any" if recipe.arch == "noarch" else recipe.arch
+    deps = list(recipe.runtime_deps) if include_runtime_deps else []
+    source_id = recipe.sources[0] if recipe.sources else recipe.name
+    lines = [
+        "schema_version = 1",
+        f"name = {_toml_quote(recipe.name)}",
+        f"version = {_toml_quote(recipe.version)}",
+        f"release = {recipe.release}",
+        f"architecture = {_toml_quote(arch)}",
+        f"description = {_toml_quote(recipe.description)}",
+        f"license = {_toml_quote(recipe.license)}",
+        f"upstream_url = {_toml_quote(recipe.homepage)}",
+        f"build_source_id = {_toml_quote(source_id)}",
+        f"build_epoch = {recipe.source_date_epoch}",
+        f"dependencies = {_toml_str_list(deps)}",
+        f"conflicts = {_toml_str_list(conflicts or [])}",
+        f"provides = {_toml_str_list(provides or [])}",
+        f"replaces = {_toml_str_list(replaces or [])}",
+        f"config_files = {_toml_str_list(config_files or [])}",
+        f"triggers = {_toml_str_list(triggers or [])}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def pack_m2_staging_to_fur(
+    recipe_path: Path,
+    staging_dir: Path,
+    output_fur: Path,
+    *,
+    furpkg_bin: Path,
+    sign_key: Path | None = None,
+    include_runtime_deps: bool = True,
+) -> dict[str, Any]:
+    """Delegate `.fur` archive creation from M2 staging strictly to Rust `furpkg pack`."""
+    recipe = load_package_recipe(recipe_path)
+    staging = staging_dir.resolve()
+    if not staging.is_dir():
+        raise FileNotFoundError(f"M2 staging directory not found: {staging}")
+    if not furpkg_bin.is_file():
+        raise FileNotFoundError(f"furpkg binary not found: {furpkg_bin}")
+
+    out_path = output_fur.resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    meta_path = out_path.with_suffix(".furinfo.toml")
+    meta_path.write_text(
+        render_furinfo_toml(recipe, include_runtime_deps=include_runtime_deps),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    cmd = [
+        str(furpkg_bin),
+        "pack",
+        "--staging",
+        str(staging),
+        "--metadata",
+        str(meta_path),
+        "--output",
+        str(out_path),
+        "--json",
+    ]
+    if sign_key is not None:
+        cmd.extend(["--sign-key", str(sign_key.resolve())])
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"furpkg pack failed (rc={proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    payload = json.loads(proc.stdout)
+    payload["metadata_toml"] = str(meta_path)
+    return payload

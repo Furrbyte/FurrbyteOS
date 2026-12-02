@@ -1,7 +1,7 @@
 # `.fur` Package Format Specification
 
 > [!NOTE]
-> **Status:** Initial design specification for **Milestone M3 (`furpkg`)**. Not implemented in M1.0.
+> **Status:** Experimental v1 implemented and verified in [`package-manager/libfur`](../../package-manager/libfur/Cargo.toml) and `furpkg` (see [`ADR-0008`](../architecture/design-decisions/ADR-0008-furpkg-format-state-store-and-fs-transactions.md)).
 
 ---
 
