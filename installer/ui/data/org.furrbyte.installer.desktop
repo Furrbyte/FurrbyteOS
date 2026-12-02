@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Furrbyte Linux
+Exec=furrbyte-installer-ui
+TryExec=/usr/bin/furrbyte-installer
+Icon=system-software-install
+Terminal=false
+Categories=System;
