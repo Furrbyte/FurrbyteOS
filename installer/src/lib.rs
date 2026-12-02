@@ -501,7 +501,7 @@ pub fn execute_install(
         // Keep privileged setuid/setgid packages strictly isolated to the audited allowlist.
         let pkgs = discover_fur_packages(&req.packages_dir)?;
         run_cmd("furpkg", &["init", "--root", target_mnt.to_str().unwrap()], None)?;
-        let priv_prefixes = ["dbus-", "shadow-", "util-linux-", "polkit-"];
+        let priv_prefixes = ["dbus-", "shadow-", "util-linux-", "polkit-", "linux-pam-"];
         let mut normal_pkgs: Vec<&PathBuf> = Vec::new();
         let mut priv_pkgs: Vec<&PathBuf> = Vec::new();
         for p in &pkgs {
@@ -623,6 +623,26 @@ pub fn execute_install(
 
         if target_mnt.join("usr/lib/systemd/system/sddm.service").is_file() {
             let root = target_mnt.to_str().unwrap();
+            for (user, home, home_flag) in [
+                ("sddm", "/var/lib/sddm", "--create-home"),
+                ("polkitd", "/", "--no-create-home"),
+            ] {
+                if run_cmd("chroot", &[root, "/usr/bin/getent", "passwd", user], None).is_err() {
+                    run_cmd(
+                        "chroot",
+                        &[root, "/usr/sbin/groupadd", "--system", "--force", user],
+                        None,
+                    )?;
+                    run_cmd(
+                        "chroot",
+                        &[
+                            root, "/usr/sbin/useradd", "--system", "--gid", user,
+                            "--home-dir", home, home_flag, "--shell", "/usr/bin/false", user,
+                        ],
+                        None,
+                    )?;
+                }
+            }
             run_cmd("systemctl", &["--root", root, "enable", "sddm.service"], None)?;
             run_cmd("systemctl", &["--root", root, "set-default", "graphical.target"], None)?;
             let user_units = target_mnt.join("usr/lib/systemd/user");

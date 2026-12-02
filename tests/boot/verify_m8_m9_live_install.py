@@ -25,7 +25,14 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from verify_qemu_boot import SerialSession  # noqa: E402
-from verify_m7_desktop import ppm_to_png, qmp_screendump, start_graphical_test_session  # noqa: E402
+from verify_m7_desktop import (  # noqa: E402
+    QEMU_DESKTOP_DEVICES,
+    ppm_to_png,
+    qmp_screendump,
+    start_graphical_test_session,
+    verify_default_audio_sink,
+    verify_qml_startup,
+)
 
 
 def spawn_qemu(cmd: list[str], log_path: Path) -> tuple[subprocess.Popen[bytes], SerialSession]:
@@ -71,10 +78,22 @@ def main() -> int:
     checks: list[dict[str, Any]] = []
     screenshots: list[str] = []
 
+    def write_report(passed: bool) -> None:
+        report = {
+            "schema_version": 1,
+            "verified_at_utc": datetime.now(timezone.utc).isoformat(),
+            "iso_path": str(iso_path),
+            "passed": passed,
+            "checks": checks,
+            "screenshots": screenshots,
+        }
+        args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
+
     def record(cid: str, ok: bool, summary: str) -> None:
         checks.append({"id": cid, "status": "PASS" if ok else "FAIL", "summary": summary})
         print(f"  [{'PASS' if ok else 'FAIL'}] {cid}: {summary}", flush=True)
         if not ok:
+            write_report(False)
             raise AssertionError(f"[{cid}] {summary}")
 
     def verify_graphical_boot(session: SerialSession, socket: Path, check_id: str) -> None:
@@ -85,6 +104,9 @@ def main() -> int:
         png = args.screenshots_dir / f"{check_id}.png"
         record(check_id + "-screenshot", qmp_screendump(socket, ppm) and ppm_to_png(ppm, png), "Captured the Plasma desktop")
         screenshots.append(str(png))
+        record(check_id + "-native-qml", verify_qml_startup(session) == 0, "The software center and installer loaded their QML screens offscreen")
+        rc, _ = session.run_cmd("test \"$(stat -c '%u:%g:%a' /usr/sbin/unix_chkpwd)\" = 0:0:4755")
+        record(check_id + "-pam-password-helper", rc == 0, "PAM installed the root-owned password helper with the expected mode")
 
     passed = False
     with tempfile.TemporaryDirectory(prefix="furrbyte-m89-", dir=str(ws / "tmp")) as tmp_str:
@@ -121,7 +143,7 @@ def main() -> int:
             "-display", "none", "-serial", "stdio", "-monitor", "none",
         ]
         if args.screenshots_dir:
-            live_cmd += ["-device", "virtio-vga", "-qmp", f"unix:{live_qmp},server=on,wait=off"]
+            live_cmd += [*QEMU_DESKTOP_DEVICES, "-qmp", f"unix:{live_qmp},server=on,wait=off"]
         proc, sess = spawn_qemu(live_cmd, args.log_dir / "phase1-live-install.log")
         try:
             sess.read_until("furrbyte login:", timeout=180.0)
@@ -193,7 +215,7 @@ def main() -> int:
             "-display", "none", "-serial", "stdio", "-monitor", "none",
         ]
         if args.screenshots_dir:
-            inst_cmd += ["-device", "virtio-vga", "-qmp", f"unix:{installed_qmp},server=on,wait=off"]
+            inst_cmd += [*QEMU_DESKTOP_DEVICES, "-qmp", f"unix:{installed_qmp},server=on,wait=off"]
         proc2, sess2 = spawn_qemu(inst_cmd, args.log_dir / "phase2-installed-luks2-boot.log")
         try:
             # Wait for LUKS2 passphrase prompt
@@ -219,6 +241,7 @@ def main() -> int:
 
             if args.screenshots_dir:
                 verify_graphical_boot(sess2, installed_qmp, "m8-installed-plasma")
+                record("m8-installed-audio", verify_default_audio_sink(sess2) == 0, "WirePlumber exposed a default audio sink to furuser")
 
             rc_fs, out_fs = sess2.run_cmd(
                 "for m in / /home /var/log /.snapshots /boot/efi; do findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS \"$m\" || exit 1; done && "
@@ -228,6 +251,8 @@ def main() -> int:
                 "furpkg list --root / --allow-live-root | wc -l && "
                 "echo INSTALLED_SYSTEM_VERIFIED=1"
             )
+            if rc_fs != 0:
+                sess2.run_cmd("systemctl --failed --no-pager")
             record(
                 "m8-btrfs-subvols-security-and-furpkg",
                 rc_fs == 0 and "btrfs" in out_fs and "subvol=/@" in out_fs and "subvol=/@home" in out_fs and "INSTALLED_SYSTEM_VERIFIED=1" in out_fs,
@@ -271,15 +296,7 @@ def main() -> int:
         finally:
             close_qemu(proc2, sess2)
 
-    report = {
-        "schema_version": 1,
-        "verified_at_utc": datetime.now(timezone.utc).isoformat(),
-        "iso_path": str(iso_path),
-        "passed": passed,
-        "checks": checks,
-        "screenshots": screenshots,
-    }
-    args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_report(passed)
     print(f"M8+M9 Live ISO -> Encrypted Install Verification: {'PASS' if passed else 'FAIL'}")
     return 0 if passed else 2
 

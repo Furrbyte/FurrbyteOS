@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2)
+qt_policy(SET QTP0001 NEW)
 
 qt_add_executable(furrbyte-installer-ui
     src/main.cpp

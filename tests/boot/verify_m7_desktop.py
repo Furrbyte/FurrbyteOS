@@ -30,6 +30,12 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from verify_qemu_boot import SerialSession  # noqa: E402
 
+QEMU_DESKTOP_DEVICES = (
+    "-device", "virtio-vga",
+    "-audiodev", "none,id=audio0",
+    "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=audio0",
+)
+
 
 def qmp_screendump(qmp_sock: Path, out_ppm: Path) -> bool:
     try:
@@ -114,9 +120,42 @@ def start_graphical_test_session(session: SerialSession) -> int:
         "for sid in $(loginctl list-sessions --no-legend | awk '$3 == \"furuser\" {print $1}'); do "
         "if [ \"$(loginctl show-session \"$sid\" -p Type --value)\" = wayland ] && "
         "[ \"$(loginctl show-session \"$sid\" -p Service --value)\" = sddm-autologin ] && "
-        "pgrep -u furuser -x kwin_wayland && pgrep -u furuser -x plasmashell; then exit 0; fi; "
+        "pgrep -u furuser -x kwin_wayland && pgrep -u furuser -x plasmashell && "
+        "! pgrep -u furuser -x ksplashqml; then exit 0; fi; "
         "done; sleep 1; done; loginctl list-sessions; exit 1)",
         timeout=90.0,
+    )
+    if status != 0:
+        session.run_cmd("journalctl -b -u sddm.service -n 100 --no-pager")
+    return status
+
+
+def verify_default_audio_sink(session: SerialSession) -> int:
+    status, _ = session.run_cmd(
+        "(for attempt in $(seq 1 20); do "
+        "if su -s /bin/sh -c 'export XDG_RUNTIME_DIR=/run/user/$(id -u); "
+        "export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; "
+        "wpctl get-volume @DEFAULT_AUDIO_SINK@' furuser; then exit 0; fi; "
+        "sleep 1; done; exit 1)",
+        timeout=35.0,
+    )
+    if status != 0:
+        session.run_cmd(
+            "id furuser && ls -la /run/user/$(id -u furuser); "
+            "journalctl -b -u user@1000.service -n 60 --no-pager; "
+            "journalctl -b _UID=1000 -n 150 --no-pager",
+        )
+    return status
+
+
+def verify_qml_startup(session: SerialSession) -> int:
+    status, _ = session.run_cmd(
+        "su -s /bin/sh -c 'export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software; "
+        "for app in furrbyte-pkg-gui furrbyte-installer-ui; do "
+        "timeout --kill-after=2s 5s /usr/bin/$app; status=$?; "
+        "if [ \"$status\" -ne 124 ]; then echo \"$app exited with status $status\"; exit 1; fi; "
+        "done' furuser",
+        timeout=30.0,
     )
     return status
 
@@ -159,9 +198,7 @@ def main() -> int:
             "-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf_code}",
             "-drive", f"if=pflash,format=raw,file={vars_copy}",
             "-drive", f"if=virtio,format=raw,file={args.image.resolve()},snapshot=on",
-            "-device", "virtio-vga",
-            "-audiodev", "none,id=audio0",
-            "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=audio0",
+            *QEMU_DESKTOP_DEVICES,
             "-display", "none",
             "-qmp", f"unix:{qmp_sock},server=on,wait=off",
             "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
@@ -188,6 +225,8 @@ def main() -> int:
                 "test -c /dev/dri/card0",
                 timeout=45.0,
             )
+            if rc_sddm != 0:
+                sess.run_cmd("journalctl -b -u sddm.service -n 100 --no-pager")
             record(
                 "m7-sddm-and-drm-gpu",
                 rc_sddm == 0,
@@ -221,20 +260,12 @@ def main() -> int:
                 rc_sess == 0,
                 "SDDM started KWin and Plasma Shell in a Wayland session for furuser",
             )
+            record("m7-pipewire-audio-sink", verify_default_audio_sink(sess) == 0, "WirePlumber exposed a default audio sink to furuser")
+            record("m7-native-qml-startup", verify_qml_startup(sess) == 0, "The software center and installer loaded their QML screens offscreen")
             ppm2 = tmp / "plasma-desktop.ppm"
             png2 = args.screenshots_dir / "m7-plasma-desktop.png"
             record("m7-plasma-screenshot", qmp_screendump(qmp_sock, ppm2) and ppm_to_png(ppm2, png2), "Captured Plasma desktop")
             screenshots.append(str(png2))
-
-            rc_audio, _ = sess.run_cmd(
-                "(runtime=/run/user/$(id -u furuser); "
-                "for attempt in $(seq 1 20); do "
-                "if runuser -u furuser -- env XDG_RUNTIME_DIR=\"$runtime\" "
-                "wpctl get-volume @DEFAULT_AUDIO_SINK@; then exit 0; fi; "
-                "sleep 1; done; exit 1)",
-                timeout=35.0,
-            )
-            record("m7-pipewire-audio-sink", rc_audio == 0, "WirePlumber exposed a default audio sink to furuser")
 
             # Verify Polkit helper policy + furpkg backend integration
             rc_pk, out_pk = sess.run_cmd(
