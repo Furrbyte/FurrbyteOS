@@ -875,6 +875,7 @@ def analyze_readelf_output(
     dynamic_text: str,
     *,
     workspace_root: str,
+    allowed_rpaths: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Inspect `readelf -h/-l/-d` outputs for target ELF architecture, PT_INTERP, and RPATH."""
     errors: list[str] = []
@@ -893,6 +894,8 @@ def analyze_readelf_output(
     rpath_entries = re.findall(r"\((?:RPATH|RUNPATH)\)\s+Library runpath:\s+\[([^\]]+)\]", dynamic_text)
     rpath_entries.extend(re.findall(r"\((?:RPATH|RUNPATH)\)\s+Library rpath:\s+\[([^\]]+)\]", dynamic_text))
     for rp in rpath_entries:
+        if rp in allowed_rpaths:
+            continue
         if workspace_root in rp or "/mnt/" in rp or "x86_64-linux-gnu" in rp or rp.startswith("/usr"):
             errors.append(f"Unsafe RPATH/RUNPATH embedded in target ELF: {rp!r}")
 

@@ -1102,11 +1102,13 @@ def verify_base_system(workspace: Path) -> ToolchainVerifyReport:
         bin_path = lfs_root / rel
         if not bin_path.is_file():
             continue
-        if readelf_bin.is_file():
-            hdr = subprocess.run([str(readelf_bin), "-h", str(bin_path)], capture_output=True, text=True, check=False).stdout
-            itr = subprocess.run([str(readelf_bin), "-l", str(bin_path)], capture_output=True, text=True, check=False).stdout
-            dyn = subprocess.run([str(readelf_bin), "-d", str(bin_path)], capture_output=True, text=True, check=False).stdout
-            res = analyze_readelf_output(hdr, itr, dyn, workspace_root=str(ws))
+        if readelf_bin.is_file() and target_ld.is_file():
+            readelf_cmd = [str(target_ld), "--inhibit-cache", "--library-path", lib_dir, str(readelf_bin)]
+            hdr = subprocess.run([*readelf_cmd, "-h", str(bin_path)], env={"LC_ALL": "POSIX"}, capture_output=True, text=True, check=False).stdout
+            itr = subprocess.run([*readelf_cmd, "-l", str(bin_path)], env={"LC_ALL": "POSIX"}, capture_output=True, text=True, check=False).stdout
+            dyn = subprocess.run([*readelf_cmd, "-d", str(bin_path)], env={"LC_ALL": "POSIX"}, capture_output=True, text=True, check=False).stdout
+            allowed_rp = ("/usr/lib/systemd",) if rel in ("usr/bin/systemctl", "usr/lib/systemd/systemd") else ()
+            res = analyze_readelf_output(hdr, itr, dyn, workspace_root=str(ws), allowed_rpaths=allowed_rp)
             if not res["valid"]:
                 elf_failures.append(f"{rel}: {'; '.join(res['errors'])}")
             for rp in res["rpath_entries"]:

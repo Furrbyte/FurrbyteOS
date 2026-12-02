@@ -331,7 +331,7 @@ order_hint = 10
 sources = ["iana-etc"]
 depends_on = ["util-linux-temp"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Install /etc/services and /etc/protocols data"
 
 [[steps]]
@@ -341,7 +341,7 @@ order_hint = 20
 sources = ["tzdata"]
 depends_on = ["iana-etc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Install timezone database"
 
 [[steps]]
@@ -351,7 +351,7 @@ order_hint = 30
 sources = ["glibc", "glibc-fhs-patch"]
 depends_on = ["tzdata"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final target glibc 2.43"
 
 [[steps]]
@@ -361,7 +361,7 @@ order_hint = 40
 sources = ["zlib"]
 depends_on = ["glibc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final zlib compression library"
 
 [[steps]]
@@ -371,7 +371,7 @@ order_hint = 50
 sources = ["bzip2"]
 depends_on = ["glibc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final bzip2 compression utilities and library"
 
 [[steps]]
@@ -381,7 +381,7 @@ order_hint = 60
 sources = ["xz"]
 depends_on = ["glibc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final XZ / liblzma"
 
 [[steps]]
@@ -391,7 +391,7 @@ order_hint = 70
 sources = ["lz4"]
 depends_on = ["glibc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final LZ4 library and CLI"
 
 [[steps]]
@@ -401,7 +401,7 @@ order_hint = 80
 sources = ["zstd"]
 depends_on = ["zlib", "xz", "lz4"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Zstandard library and CLI"
 
 [[steps]]
@@ -411,7 +411,7 @@ order_hint = 90
 sources = ["file"]
 depends_on = ["zlib", "bzip2", "xz", "zstd"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final file / libmagic"
 
 [[steps]]
@@ -421,7 +421,7 @@ order_hint = 100
 sources = ["readline"]
 depends_on = ["glibc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Readline"
 
 [[steps]]
@@ -431,7 +431,7 @@ order_hint = 110
 sources = ["m4"]
 depends_on = ["glibc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU M4"
 
 [[steps]]
@@ -441,7 +441,7 @@ order_hint = 120
 sources = ["bc"]
 depends_on = ["readline"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final bc calculator needed for kernel builds"
 
 [[steps]]
@@ -451,7 +451,7 @@ order_hint = 130
 sources = ["flex"]
 depends_on = ["m4"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Flex lexical analyzer"
 
 [[steps]]
@@ -461,7 +461,7 @@ order_hint = 140
 sources = ["pkgconf"]
 depends_on = ["glibc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final pkgconf / pkg-config provider"
 
 [[steps]]
@@ -471,7 +471,7 @@ order_hint = 150
 sources = ["binutils"]
 depends_on = ["zlib", "zstd", "pkgconf"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final native GNU Binutils"
 
 [[steps]]
@@ -481,7 +481,7 @@ order_hint = 160
 sources = ["gmp"]
 depends_on = ["m4", "binutils"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GMP multiprecision library"
 
 [[steps]]
@@ -491,7 +491,7 @@ order_hint = 170
 sources = ["mpfr"]
 depends_on = ["gmp"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final MPFR library"
 
 [[steps]]
@@ -501,7 +501,7 @@ order_hint = 180
 sources = ["mpc"]
 depends_on = ["mpfr"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final MPC library"
 
 [[steps]]
@@ -511,7 +511,7 @@ order_hint = 190
 sources = ["attr"]
 depends_on = ["glibc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final extended attributes library"
 
 [[steps]]
@@ -521,7 +521,7 @@ order_hint = 200
 sources = ["acl"]
 depends_on = ["attr"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final POSIX ACL library"
 
 [[steps]]
@@ -531,7 +531,7 @@ order_hint = 210
 sources = ["libcap"]
 depends_on = ["attr"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final POSIX capabilities library"
 
 [[steps]]
@@ -541,7 +541,7 @@ order_hint = 220
 sources = ["libxcrypt"]
 depends_on = ["glibc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final modern password hashing library"
 
 [[steps]]
@@ -551,7 +551,7 @@ order_hint = 230
 sources = ["shadow"]
 depends_on = ["acl", "attr", "libcap", "libxcrypt"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final shadow user/password/login management utilities"
 
 [[steps]]
@@ -561,7 +561,7 @@ order_hint = 240
 sources = ["gcc"]
 depends_on = ["binutils", "gmp", "mpfr", "mpc", "zlib", "zstd"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final native GCC 15.2.0 compiler"
 
 [[steps]]
@@ -571,7 +571,7 @@ order_hint = 250
 sources = ["ncurses"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final ncurses terminal libraries"
 
 [[steps]]
@@ -581,7 +581,7 @@ order_hint = 260
 sources = ["sed"]
 depends_on = ["acl", "gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Sed"
 
 [[steps]]
@@ -591,7 +591,7 @@ order_hint = 270
 sources = ["psmisc"]
 depends_on = ["ncurses"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final process inspection utilities"
 
 [[steps]]
@@ -601,7 +601,7 @@ order_hint = 280
 sources = ["gettext"]
 depends_on = ["acl", "ncurses", "gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Gettext"
 
 [[steps]]
@@ -611,7 +611,7 @@ order_hint = 290
 sources = ["bison"]
 depends_on = ["gettext"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Bison"
 
 [[steps]]
@@ -621,7 +621,7 @@ order_hint = 300
 sources = ["grep"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Grep"
 
 [[steps]]
@@ -631,7 +631,7 @@ order_hint = 310
 sources = ["bash"]
 depends_on = ["readline", "ncurses"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Bash 5.3 interactive shell"
 
 [[steps]]
@@ -641,7 +641,7 @@ order_hint = 320
 sources = ["libtool"]
 depends_on = ["m4", "gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Libtool"
 
 [[steps]]
@@ -651,7 +651,7 @@ order_hint = 330
 sources = ["gdbm"]
 depends_on = ["readline"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GDBM"
 
 [[steps]]
@@ -661,7 +661,7 @@ order_hint = 340
 sources = ["gperf"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU gperf"
 
 [[steps]]
@@ -671,7 +671,7 @@ order_hint = 350
 sources = ["expat"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Expat XML parser"
 
 [[steps]]
@@ -681,7 +681,7 @@ order_hint = 360
 sources = ["perl"]
 depends_on = ["gdbm", "zlib", "bzip2", "libxcrypt"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Perl"
 
 [[steps]]
@@ -691,7 +691,7 @@ order_hint = 370
 sources = ["autoconf"]
 depends_on = ["m4", "perl"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Autoconf"
 
 [[steps]]
@@ -701,7 +701,7 @@ order_hint = 380
 sources = ["automake"]
 depends_on = ["autoconf"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Automake"
 
 [[steps]]
@@ -711,7 +711,7 @@ order_hint = 390
 sources = ["openssl"]
 depends_on = ["perl", "zlib"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final OpenSSL cryptography libraries"
 
 [[steps]]
@@ -721,7 +721,7 @@ order_hint = 400
 sources = ["elfutils"]
 depends_on = ["zlib", "bzip2", "xz", "zstd"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final libelf / elfutils"
 
 [[steps]]
@@ -731,7 +731,7 @@ order_hint = 410
 sources = ["libffi"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final libffi"
 
 [[steps]]
@@ -751,7 +751,7 @@ depends_on = [
     "libxcrypt",
 ]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Python 3 runtime"
 
 [[steps]]
@@ -761,7 +761,7 @@ order_hint = 430
 sources = ["flit-core"]
 depends_on = ["python"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Install flit_core Python PEP517 backend"
 
 [[steps]]
@@ -771,7 +771,7 @@ order_hint = 440
 sources = ["packaging"]
 depends_on = ["flit-core"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Install Python packaging module"
 
 [[steps]]
@@ -781,7 +781,7 @@ order_hint = 450
 sources = ["wheel"]
 depends_on = ["packaging", "flit-core"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Install Python wheel build tool"
 
 [[steps]]
@@ -791,7 +791,7 @@ order_hint = 460
 sources = ["setuptools"]
 depends_on = ["wheel", "packaging"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Install Python setuptools"
 
 [[steps]]
@@ -801,7 +801,7 @@ order_hint = 470
 sources = ["ninja"]
 depends_on = ["python"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Ninja build tool"
 
 [[steps]]
@@ -811,7 +811,7 @@ order_hint = 480
 sources = ["meson"]
 depends_on = ["setuptools", "ninja"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Install Meson build system for systemd and kmod"
 
 [[steps]]
@@ -821,7 +821,7 @@ order_hint = 490
 sources = ["kmod"]
 depends_on = ["openssl", "xz", "zlib", "zstd", "meson"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Linux kernel module utilities"
 
 [[steps]]
@@ -831,7 +831,7 @@ order_hint = 500
 sources = ["coreutils"]
 depends_on = ["acl", "attr", "gmp", "libcap", "openssl"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Coreutils 9.10"
 
 [[steps]]
@@ -841,7 +841,7 @@ order_hint = 510
 sources = ["diffutils"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Diffutils"
 
 [[steps]]
@@ -851,7 +851,7 @@ order_hint = 520
 sources = ["gawk"]
 depends_on = ["readline", "mpfr", "gmp"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Gawk"
 
 [[steps]]
@@ -861,7 +861,7 @@ order_hint = 530
 sources = ["findutils"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Findutils"
 
 [[steps]]
@@ -871,7 +871,7 @@ order_hint = 540
 sources = ["gzip"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final Gzip"
 
 [[steps]]
@@ -881,7 +881,7 @@ order_hint = 550
 sources = ["iproute2"]
 depends_on = ["elfutils", "libcap", "bison", "flex"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final iproute2 network configuration utilities"
 
 [[steps]]
@@ -891,7 +891,7 @@ order_hint = 560
 sources = ["kbd"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final keyboard and console font utilities"
 
 [[steps]]
@@ -901,7 +901,7 @@ order_hint = 570
 sources = ["make"]
 depends_on = ["gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Make"
 
 [[steps]]
@@ -911,7 +911,7 @@ order_hint = 580
 sources = ["patch"]
 depends_on = ["attr", "gcc"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Patch"
 
 [[steps]]
@@ -921,7 +921,7 @@ order_hint = 590
 sources = ["tar"]
 depends_on = ["acl", "attr", "xz", "zstd", "bzip2", "gzip"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Tar"
 
 [[steps]]
@@ -931,7 +931,7 @@ order_hint = 600
 sources = ["texinfo"]
 depends_on = ["perl", "ncurses"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final GNU Texinfo"
 
 [[steps]]
@@ -941,7 +941,7 @@ order_hint = 610
 sources = ["markupsafe"]
 depends_on = ["setuptools"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Install MarkupSafe for Jinja2 / systemd build"
 
 [[steps]]
@@ -951,7 +951,7 @@ order_hint = 620
 sources = ["jinja2"]
 depends_on = ["markupsafe", "flit-core"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Install Jinja2 template engine required to build systemd"
 
 [[steps]]
@@ -978,7 +978,7 @@ depends_on = [
     "coreutils",
 ]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final systemd 259.1 init and service manager"
 
 [[steps]]
@@ -988,7 +988,7 @@ order_hint = 640
 sources = ["dbus"]
 depends_on = ["systemd", "expat", "meson"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final D-Bus message bus with systemd integration"
 
 [[steps]]
@@ -998,7 +998,7 @@ order_hint = 650
 sources = ["util-linux"]
 depends_on = ["systemd", "ncurses", "readline", "libxcrypt", "zlib", "file", "shadow"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final util-linux (agetty, mount, fsck, blkid, etc.)"
 
 [[steps]]
@@ -1008,7 +1008,7 @@ order_hint = 660
 sources = ["e2fsprogs"]
 depends_on = ["util-linux"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final ext2/3/4 filesystem utilities"
 
 [[steps]]
@@ -1018,7 +1018,7 @@ order_hint = 670
 sources = ["procps-ng"]
 depends_on = ["systemd", "ncurses"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build final procps-ng process monitoring utilities"
 
 [[steps]]
@@ -1028,7 +1028,7 @@ order_hint = 680
 sources = ["grub"]
 depends_on = ["gettext", "bison", "flex", "python", "xz"]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Build GRUB 2.14 for x86_64-efi UEFI booting"
 
 # ==============================================================================
