@@ -1053,7 +1053,7 @@ depends_on = [
     "make",
 ]
 target = "boot-image"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Compile Linux 6.18.10 LTS bzImage with VirtIO, GPT, ext4, and EFI stub support"
 
 [[steps]]
@@ -1088,7 +1088,7 @@ depends_on = [
     "e2fsprogs",
 ]
 target = "final-rootfs"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Configure /etc/os-release, fstab, systemd targets, serial/tty consoles, and unprivileged test user"
 
 [[steps]]
@@ -1098,5 +1098,5 @@ order_hint = 30
 sources = []
 depends_on = ["linux-kernel", "grub-efi", "rootfs-config", "e2fsprogs"]
 target = "boot-image"
-recipe_status = "planned"
+recipe_status = "implemented"
 description = "Assemble rootless GPT disk image (FAT32 ESP with BOOTX64.EFI + ext4 rootfs) for QEMU/OVMF"
