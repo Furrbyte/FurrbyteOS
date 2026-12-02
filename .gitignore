@@ -20,7 +20,8 @@ reports/
 *.sig
 *.sign
 
-# Python caches and environments
+# Python and Rust build caches/outputs
+target/
 __pycache__/
 *.py[cod]
 *$py.class

@@ -28,13 +28,14 @@ This register captures architectural and engineering decisions intentionally lef
 
 ## Q4: Implementation Language for `furpkg` / `furbuild` / `furverify`
 
-- **Target Decision Milestone:** M2 / M3
-- **Current Proposal:** Recorded in [ADR-0007](design-decisions/ADR-0007-implementation-stack-and-rust-for-furpkg.md) (**Proposed** — pending final acceptance before M3):
-  - **`furpkg`, `libfur`, `furrepo`:** **Rust** (shared `libfur` core for `.fur` format, version rules, verification, and system mutations).
-  - **`furrbyte_build`:** **Python 3** (keep existing tested stdlib orchestrator) + Bash/declarative recipes.
-  - **KDE Desktop UIs / Installer:** **Qt 6 / QML / Kirigami** with a thin C++ layer and Rust backend (CLI first; GUI protocol defined later without premature persistent daemon).
-  - **Installed State DB & Bootstrapping:** Proposed **SQLite** paired with a custom atomic FS install/recovery protocol; verified `stage0` Rust bootstrap + `cargo vendor` offline dependency vendoring.
-- **Context:** `furrbyte_build` M1.0 bootstrap tooling is written in stdlib Python (`3.11+`) for zero-dependency portability during early bootstrap. Target `furpkg` runs on the final OS and performs cryptographic verification, archive extraction, atomic filesystem transactions, and dependency solving.
+- **Status:** **Resolved by [ADR-0007](design-decisions/ADR-0007-implementation-stack-and-rust-for-furpkg.md)** (Core Stack Accepted; SQLite FS transaction protocol, KDE GUI IPC, and M8 installer backend remain **Open**)
+- **Accepted Decision:**
+  - **`furpkg`, `libfur`, `furrepo`:** **Rust** (`1.93.1` bootstrapped offline from pinned `stage0 1.92.0`, `Cargo.lock` + external `cargo vendor` cache, `--frozen --offline` build verified in live Furrbyte QEMU).
+  - **`furrbyte_build`:** **Python 3** (existing tested orchestrator) + Bash/TOML recipes.
+- **Open Sub-Decisions (M3 / M7 / M8):**
+  - **Installed State DB & FS Atomicity:** Proposed **SQLite** paired with an atomic FS install/recovery protocol (protocol specification deferred to M3).
+  - **KDE Desktop UIs & Installer:** Proposed **Qt 6 / QML / Kirigami** + thin C++ layer + Rust backend (IPC protocol and M8 installer backend deferred to M7/M8).
+- **Historical Context:** `furrbyte_build` M1.0 bootstrap tooling is written in stdlib Python (`3.11+`) for zero-dependency portability during early bootstrap. Target `furpkg` runs on the final OS and performs cryptographic verification, archive extraction, atomic filesystem transactions, and dependency solving.
 - **Options:**
   1. **Rust:** Memory safety, native static/single-binary deployment (no runtime interpreter dependency in minimal base images), mature `ed25519-dalek` / `zstd` / `sha2` crates (note: requires bootstrapping `rustc`/`cargo` in M2/M3).
   2. **C / C++:** Zero extra toolchain beyond GCC, higher memory-safety risk in archive/network parsers.

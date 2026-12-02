@@ -16,7 +16,7 @@ The `furrbyte_build` engine uses pure Python (`>= 3.11`) standard library module
 From the repository root (`C:\Users\kefisto\FurrbyteOS` or `/mnt/c/Users/kefisto/FurrbyteOS`):
 
 ```bash
-# 1. Run all unit & integration tests (60 tests)
+# 1. Run all unit & integration tests (66 tests)
 python -m pytest -v
 
 # 2. Validate sources.lock (70 pinned sources) and the 5-stage / 99-step M1 dependency DAG
@@ -31,7 +31,57 @@ PYTHONPATH=build/engine python -m furrbyte_build workspace-check --workspace /pa
 
 ---
 
-## 2. Full M1 Bootstrap Build & Verification Pipeline (Linux Build Host)
+## 2. M1 Audit, Minimal M2 Package Builds & Rust Toolchain (Linux Build Host)
+
+Run inside WSL2 Debian 13 `furrbyte-builder` against isolated working copies (`$WS/work/...`), **never** mutating `$WS/rootfs` or `$WS/artifacts/checkpoints/m1-final-baseline/`.
+
+### M2 Minimal Package Build (`gzip 1.14`)
+
+```bash
+WS=/home/furbuild/furrbyte-workspace
+
+# Separated source fetch & cryptographic check (runs online / populates $WS/sources)
+PYTHONPATH=build/engine python3 -m furrbyte_build fetch-package-sources \
+  --recipe packages/core/gzip/recipe.toml --sources-dir "$WS/sources"
+
+# Isolated offline build (unshare --net + read-only target rootfs, SOURCE_DATE_EPOCH, 0:0 staging)
+./build/scripts/build-package.sh \
+  --recipe packages/core/gzip/recipe.toml --workspace "$WS" --rootfs "$WS/work/rootfs-m2-base" \
+  --no-cache --build-id gzip-clean-1
+
+# Cache-hit build & bit-for-bit reproducibility comparison
+./build/scripts/build-package.sh \
+  --recipe packages/core/gzip/recipe.toml --workspace "$WS" --rootfs "$WS/work/rootfs-m2-base" \
+  --build-id gzip-cache-hit
+PYTHONPATH=build/engine python3 -m furrbyte_build compare-m2-builds \
+  "$WS/artifacts/m2/packages/gzip-1.14-1.x86_64/gzip-clean-1/file-manifest.json" \
+  "$WS/artifacts/m2/packages/gzip-1.14-1.x86_64/gzip-clean-2/file-manifest.json"
+```
+
+### Target Rust `1.93.1` Offline Toolchain & Vendored Smoke Test
+
+```bash
+WS=/home/furbuild/furrbyte-workspace
+
+# Verify pinned rust-sources.lock (curl 8.18.0, cmake 4.2.3, rustc 1.93.1-src, stage0 1.92.0)
+./bootstrap/scripts/verify-sources.sh \
+  --sources bootstrap/manifests/rust-sources.lock \
+  --sources-dir "$WS/rust-sources" --verify-signatures
+
+# Build offline inside $WS/work/rootfs-m2-rust (unshare --net)
+JOBS=20 AUDIT_OFFLINE_NET=1 ./bootstrap/scripts/run-in-audit-chroot.sh \
+  "$WS" "$WS/work/rootfs-m2-rust" /recipes/rust-toolchain/01-curl.sh
+JOBS=20 AUDIT_OFFLINE_NET=1 ./bootstrap/scripts/run-in-audit-chroot.sh \
+  "$WS" "$WS/work/rootfs-m2-rust" /recipes/rust-toolchain/02-cmake.sh
+JOBS=20 AUDIT_OFFLINE_NET=1 ./bootstrap/scripts/run-in-audit-chroot.sh \
+  "$WS" "$WS/work/rootfs-m2-rust" /recipes/rust-toolchain/03-rustc.sh
+```
+
+> Crates for `tests/rust-smoke/` are resolved once during an explicit `cargo vendor` step (locking `Cargo.lock` in Git and keeping `vendor/` externally under `$WS/cache/cargo-vendor/rust-smoke`), built completely offline via `cargo build --release --frozen --offline` (`AUDIT_OFFLINE_NET=1`), and verified inside live Furrbyte QEMU with `tests/boot/run_qemu_audit.py`.
+
+---
+
+## 3. Full M1 Bootstrap Build & Verification Pipeline (Linux Build Host)
 
 Run inside WSL2 Debian 13 `furrbyte-builder` as unprivileged user `furbuild` (never host `root`):
 

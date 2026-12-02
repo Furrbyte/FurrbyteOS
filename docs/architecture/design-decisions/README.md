@@ -12,7 +12,7 @@ All significant architectural and security decisions in Furrbyte Linux are docum
 | [ADR-0004](ADR-0004-source-supply-chain-verification.md) | Source Supply-Chain Verification Policy | Accepted | Reject MD5; require HTTPS, pinned SHA-256, and isolated `GNUPGHOME` GPG signature checks |
 | [ADR-0005](ADR-0005-wsl2-debian-podman-build-host.md) | WSL2 Debian + Rootless Podman Build Host on NVMe `E:` | Accepted | `WSL2 (Debian)` on `E:\FurrbyteLinux\wsl`, native ext4 workspace, rootless Podman |
 | [ADR-0006](ADR-0006-unsigned-source-verification-policy.md) | Unsigned Source Verification and Provenance Policy | Accepted | Per-entry `provenance_*` & `gpg_fingerprint` pinning; approved alternative checks for unsigned upstreams |
-| [ADR-0007](ADR-0007-implementation-stack-and-rust-for-furpkg.md) | Proposed Implementation Stack and Rust for `furpkg` | Proposed | Keep `furrbyte_build` on Python 3; use Rust (`libfur`/`furpkg`/`furrepo`), SQLite state DB, and Qt 6/Kirigami UIs; plan `rustc` `stage0` + `cargo vendor` bootstrap before M3 |
+| [ADR-0007](ADR-0007-implementation-stack-and-rust-for-furpkg.md) | Implementation Stack and Rust for `furpkg` | Accepted (Core Stack) | Keep `furrbyte_build` on Python 3; accept Rust (`1.93.1` offline bootstrap verified) for `libfur`/`furpkg`/`furrepo`; SQLite FS protocol, Qt 6 GUI IPC & installer backend remain Open |
 
 ---
 

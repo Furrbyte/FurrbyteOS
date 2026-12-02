@@ -3,10 +3,10 @@
 **Furrbyte Linux** is an independent, source-based `x86_64` Linux distribution built from upstream sources using a controlled Linux From Scratch (LFS 13.0-systemd aligned) bootstrap methodology.
 
 > [!IMPORTANT]
-> **Verified Project Status (M1 — Bootstrap Complete; Developer Alpha Pending):**
-> Furrbyte Linux has completed **Milestone M1 (Bootstrap, M1.0–M1.6)**: all 70 pinned LFS 13.0-systemd sources verified (55 OpenPGP signatures + 70 SHA-256 checksums), cross-toolchain and Stage 1–3 userland compiled unprivileged in a rootless user/mount-namespace chroot, Linux `6.18.10-furrbyte` built, rootless GPT/FAT32/ext4 UEFI image assembled (`furrbyte-m1-x86_64.img`), and automated QEMU/OVMF+KVM boot, `systemd` PID 1, `furuser` login, `systemctl reboot`, and `systemctl poweroff` verified (`10/10 PASS`).
+> **Verified Project Status (M1 Complete + Test Audit | M2 Minimal Pipeline & Rust `1.93.1` Toolchain Ready):**
+> Furrbyte Linux has completed **Milestone M1 (Bootstrap, M1.0–M1.6)**, full targeted **M1 upstream test auditing** ([`m1-test-audit.md`](docs/development/m1-test-audit.md)), a **minimal isolated M2 package pipeline** (`furrbyte_build` + `packages/core/gzip/` verified offline, cached, and bit-for-bit reproducible), and an offline target **Rust `1.93.1` toolchain** (`stage0 1.92.0`, vendored `tests/rust-smoke/` compiled `--frozen --offline` and verified in live Furrbyte QEMU).
 >
-> **Do not treat M1 artifacts as a daily-driver or OPSEC workstation.** M1 is a minimal UEFI serial/console Linux system only. Automated build cache (`M2`), native `furpkg` package manager (`M3`), signed package repository (`M4`), kernel hardening/MAC/LUKS2 (`M5`), networking/privacy profiles (`M6`), KDE Plasma 6 (`M7`), installer (`M8`), and Live ISO (`M9`) remain **planned / not implemented yet**.
+> **Do not treat M1/M2 artifacts as a daily-driver or OPSEC workstation.** M1 is a minimal UEFI serial/console Linux system only. Full M2 package DAG scaling, native `furpkg` (`M3`), signed repository (`M4`), kernel hardening/MAC/LUKS2 (`M5`), networking/privacy profiles (`M6`), KDE Plasma 6 (`M7`), installer (`M8`), and Live ISO (`M9`) remain **planned / not implemented yet**.
 
 ---
 
@@ -16,6 +16,7 @@
 | --- | --- |
 | Distribution Base | Independent source-based Linux (`x86_64`), LFS 13.0-systemd aligned methodology |
 | Core Toolchain & Init | GNU Binutils `2.46.0`, GCC `15.2.0`, glibc `2.43`, Linux `6.18.10` LTS, systemd `259.1`, Bash `5.3`, GNU Coreutils `9.10` |
+| Target Rust Toolchain *(M2 -> M3)* | `rustc 1.93.1` + `cargo 1.93.1` (offline bootstrap from `stage0 1.92.0`, [ADR-0007](docs/architecture/design-decisions/ADR-0007-implementation-stack-and-rust-for-furpkg.md) core stack Accepted) |
 | Boot Infrastructure | UEFI + GPT + GRUB `2.14` (`x86_64-efi`) |
 | Package Management *(M3+)* | Native `furpkg` ecosystem (`.fur` Zstandard-compressed packages, Ed25519 signed repositories) |
 | Security & Storage *(M5/M8)* | LUKS2 + Btrfs target layout, MAC (SELinux/AppArmor TBD), sandboxing, verified updates |
@@ -27,12 +28,12 @@
 
 | Directory | Purpose | Status |
 | --- | --- | --- |
-| [`bootstrap/`](bootstrap/README.md) | LFS 13.0-systemd Stage 0–4 recipes, host/chroot/boot scripts, `sources.lock`, keyrings | **Implemented & Tested (M1)** |
-| [`build/`](build/README.md) | `furrbyte_build` Python stdlib engine, 99-step M1 DAG (`m1-build-plan.toml`), validation scripts | **Implemented & Tested (M1)**; M2 cache/CI planned |
-| [`docs/`](docs/architecture/overview.md) | Architecture specs, ADRs (`ADR-0001`–`ADR-0006`), threat model, packaging specs, M1 plans | **Implemented (M1)** |
-| [`tests/`](tests/README.md) | Unit, CLI integration, and QEMU/OVMF+KVM boot verification suites (`verify_qemu_boot.py`) | **Implemented & Tested (M1)**; M2+/security suites planned |
+| [`bootstrap/`](bootstrap/README.md) | LFS 13.0-systemd Stage 0–4 recipes, `sources.lock`, `test-sources.lock`, `rust-sources.lock`, keyrings, host/chroot/boot scripts | **Implemented & Tested (M1 + Rust `1.93.1` Bootstrap)** |
+| [`build/`](build/README.md) | `furrbyte_build` Python stdlib engine (99-step M1 DAG + minimal M2 sandbox/cache builder `m2_builder.py`), validation & package build wrappers | **Implemented & Tested (M1 + M2 MVP)**; full M2 DAG & CI runners planned |
+| [`docs/`](docs/architecture/overview.md) | Architecture specs, ADRs (`ADR-0001`–`ADR-0007`), threat model, packaging specs, M1 audit & plans | **Implemented** |
+| [`tests/`](tests/README.md) | Unit, CLI integration, QEMU/OVMF+KVM boot & audit runners (`verify_qemu_boot.py`, `run_qemu_audit.py`), and vendored `tests/rust-smoke/` | **Implemented & Tested (M1 + M2 Smoke)**; security suites planned |
 | [`system/`](system/README.md) | Deterministic M1 kernel config fragment (`system/kernel/m1-x86_64.config`); full policies later | **Partially implemented (M1)** |
-| [`packages/`](packages/README.md) | Native build recipes (core, system, security, networking, desktop, dev, apps) | Planned (M2/M3) |
+| [`packages/`](packages/README.md) | Declarative package recipes (`recipe.toml` + `build.sh`); `packages/core/gzip/` verified in M2 MVP | **Partially implemented (`gzip` MVP Tested)**; full package catalog planned |
 | [`package-manager/`](package-manager/README.md) | `furpkg`, `furbuild`, `furrepo`, `furverify`, `libfur` | Planned (M3/M4) |
 | [`security/`](security/README.md) | Kernel hardening, MAC policies, sandboxing, encryption, firewall, profiles | Planned (M5) |
 | [`privacy/`](privacy/README.md) | Network, DNS, application isolation, Everyday/Privacy/Isolated profiles | Planned (M6) |
@@ -97,6 +98,7 @@ WS=/home/furbuild/furrbyte-workspace
 - [Architecture Decision Records (ADRs)](docs/architecture/design-decisions/README.md)
 - [Unresolved Architectural Questions](docs/architecture/unresolved-questions.md)
 - [M1 Implementation Plan](docs/development/m1-implementation-plan.md)
+- [M1 Targeted Test Audit](docs/development/m1-test-audit.md)
 - [Build Environment & Workspace Isolation](docs/development/build-environment.md)
 - [Developer Build Guide](docs/development/build-guide.md)
 - [Project Roadmap](docs/development/roadmap.md)

@@ -2,8 +2,8 @@
 
 | Milestone | Name | Scope & Target Result | Status |
 | --- | --- | --- | --- |
-| **M1** | **Bootstrap** | Independent minimal `x86_64` console Linux (cross-toolchain, base systemd rootfs, Linux kernel, GRUB UEFI, QEMU/OVMF login verification) | **Complete — Implemented & Tested (M1.0–M1.6)** |
-| **M2** | **Build Infrastructure** | Automated recipe runner, chroot/namespace sandbox, build cache, CI artifact builds | Planned — Next |
+| **M1** | **Bootstrap** | Independent minimal `x86_64` console Linux (cross-toolchain, base systemd rootfs, Linux kernel, GRUB UEFI, QEMU/OVMF login verification + M1 test audit) | **Complete — Implemented & Tested (M1.0–M1.6 + M1 Test Audit)** |
+| **M2** | **Build Infrastructure** | Automated recipe runner, chroot/namespace sandbox, build cache, Rust `1.93.1` target toolchain bootstrap, CI artifact builds | **Minimal Pipeline & Rust `1.93.1` Toolchain Implemented & Tested; Multi-Package DAG & CI Artifact Builders Planned** |
 | **M3** | **`furpkg`** | Native package manager (`furpkg`, `furbuild`, `furverify`), `.fur` format, transactional install/rollback | Design spec drafted — Planned |
 | **M4** | **Repository** | Native signed package repository (`furrepo`, Ed25519 metadata, replay protection) | Design spec drafted — Planned |
 | **M5** | **Security Core** | Kernel hardening (KSPP), MAC policy (SELinux/AppArmor), seccomp/namespaces, LUKS2 key management | Planned — Not implemented |
@@ -27,4 +27,15 @@
 | **M1.3+ (Stage 3)** | Stage 3 native `base-system` (68 packages per LFS Ch. 8, per-package file manifests, upstream test accounting) + checkpoint `stage3-base-system.tar.xz` (`1.1G`, restore-tested `44193/44193`) | **Implemented & Tested** (`verify-base-system.sh` `PASS=3/FAIL=0`, `verify-native-compiler.sh --stage stage3` `PASS=5/FAIL=0`) |
 | **M1.4** | Linux `6.18.10-furrbyte` kernel build (`system/kernel/m1-x86_64.config`) + minimal rootfs/systemd configuration (`02-rootfs-config.sh`) + GRUB EFI payload | **Implemented & Tested** (`linux-kernel` + `rootfs-config` built and post-checked cleanly) |
 | **M1.5** | Rootless GPT/FAT32-ESP/ext4 UEFI disk image generation (`03-uefi-disk-image.sh` via `podman unshare` + `mtools` + `mke2fs -d` + `sfdisk`) | **Implemented & Tested** (`furrbyte-m1-x86_64.img` `5.48 GiB`, GPT `128M EFI System` + `5.4G Linux filesystem`, `e2fsck -fn` PASS, `.sha256` written) |
-| **M1.6** | Automated QEMU/OVMF+KVM UEFI boot, unprivileged `furuser` login, `systemd` PID 1, `reboot`, and `poweroff` verification (`tests/boot/verify_qemu_boot.py`) | **Implemented & Tested** (`verify-boot.sh`: `10/10 PASS`, `60/60` pytest passed, serial log & JSON report saved) |
+| **M1.6** | Automated QEMU/OVMF+KVM UEFI boot, unprivileged `furuser` login, `systemd` PID 1, `reboot`, and `poweroff` verification (`tests/boot/verify_qemu_boot.py`) | **Implemented & Tested** (`verify-boot.sh`: `10/10 PASS`, serial log & JSON report saved) |
+
+---
+
+## M2 Internal Breakdown (Minimal Package Pipeline & Rust `1.93.1` Toolchain Ready)
+
+| Deliverable | Scope & Verification | Status |
+| --- | --- | --- |
+| **M1 Targeted Test Audit (`m1-test-audit.md`)** | Separated `test-sources.lock` (`tcl 8.6.17`, `expect 5.45.4` + gcc15 patch, `dejagnu 1.6.3`; `4/4 PASS` sig-verified); `libffi 3.5.2` (`2460/0`), `Binutils 2.46.0` (`binutils`/`gas`/`ld` `0` unexpected fails, `gprofng` `tmpdir/gp-gmon` `1` fail), `GCC 15.2.0` (`g++` `248538/0`, `gcc` `211470/33`, `libstdc++` `19099/4` documented); Stage 3 deviations (`glibc`, `systemd`, `attr`, `acl`, `perl`, `tar`) retested in chroot & live QEMU (`6/7` systemd in QEMU, `glibc` `11/14` chroot + `2` QEMU PASS, `attr`/`acl`/`tar`/`Net-Ping` PASS) | **Implemented & Tested** |
+| **Minimal M2 Package Pipeline (`m2_builder.py`)** | `fetch-package-sources`, `build-package`, `compare-m2-builds`, `build/scripts/build-package.sh`, and `packages/core/gzip/{recipe.toml,build.sh}`; verified offline `--net` + ro-rootfs sandbox, cache hit, bit-for-bit reproducibility (`31/31` identical, SHA-256 `d90df66d...`), normalized `(0:0)` ownership, and fail-closed risk checks | **Implemented & Tested (`gzip 1.14` MVP)** |
+| **Rust `1.93.1` Target Toolchain (`rust-sources.lock`)** | `curl 8.18.0`, `cmake 4.2.3`, `rustc 1.93.1-src`, and `stage0 1.92.0` (`rustc`/`rust-std`/`cargo`) cryptographically pinned (`6/6 PASS`), built completely offline in isolated Stage 3 work rootfs, ELF/DSO-audited (`/lib64/ld-linux-x86-64.so.2`), archived (`furrbyte-rustc-1.93.1-x86_64.tar.xz`), and verified with vendored `tests/rust-smoke/` compiled `--frozen --offline` and executed as `furuser` in live Furrbyte QEMU (`FURRBYTE_RUST_SMOKE_OK os=furrbyte threads=4 sum=10000 crc32=a82763ec`) | **Implemented & Tested** |
+| **Full M2 Package DAG & CI Artifact Publishing** | Scaling declarative recipes beyond `gzip 1.14`, automated CI artifact builds (`build/ci/`) | **Planned (Remaining M2)** |

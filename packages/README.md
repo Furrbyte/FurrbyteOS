@@ -1,10 +1,17 @@
 # Packages (`packages/`)
 
-**Target Milestones:** M1.3+ / M2 — Build Infrastructure  
-**Status:** Planned — Not implemented
+**Target Milestones:** M2 — Build Infrastructure / M3 — `.fur` Packaging  
+**Status:** Partially implemented & Tested (minimal M2 recipe format demonstrated on `packages/core/gzip/`)
 
 ## Responsibility
 
-Declarative build recipes organized by subsystem layer (`core/`, `system/`, `security/`, `networking/`, `desktop/`, `development/`, `applications/`).
+Declarative package recipes organized by subsystem layer (`core/`, `system/`, `security/`, `networking/`, `desktop/`, `development/`, `applications/`).
 
-No package recipes are implemented in M1.0. Recipe schemas and M1 base package recipes will be authored during M1.2–M2.
+## Currently Implemented (`M2 Minimal Pipeline`)
+
+- [`packages/core/gzip/recipe.toml`](core/gzip/recipe.toml) — Declarative recipe metadata (`schema_version = 1`, upstream source IDs from `sources.lock`, build/runtime dependencies, phases `prepare`/`build`/`check`/`install`, normalized ownership `0:0`, `SOURCE_DATE_EPOCH`, expected outputs and ELF binaries).
+- [`packages/core/gzip/build.sh`](core/gzip/build.sh) — Phase-driven Bash recipe executed inside an offline, read-only-rootfs sandbox by `build/scripts/build-package.sh` / `furrbyte_build build-package`.
+
+## Planned
+
+- Full package set across `core/`, `system/`, `security/`, `networking/`, `desktop/`, `development/`, and `applications/`, plus `.fur` Zstandard archive packing/signing integration in M3.
