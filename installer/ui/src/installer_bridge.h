@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
 #include <QString>
 
@@ -30,7 +31,7 @@ signals:
     void busyChanged();
 
 private:
-    QString invokeBackend(const QStringList &args, int *rcOut = nullptr);
+    QString invokeBackend(const QStringList &args, int *rcOut, const QByteArray &input = {}, bool elevate = false);
     QString m_planJson;
     QString m_statusText;
     bool m_busy = false;

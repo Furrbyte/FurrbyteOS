@@ -414,6 +414,16 @@ pub fn execute_install(
         ));
     }
 
+    let initramfs = req
+        .initramfs_path
+        .as_deref()
+        .filter(|path| path.is_file())
+        .ok_or_else(|| {
+            InstallerError::SafetyViolation(
+                "the LUKS2 installation requires an existing --initramfs image".into(),
+            )
+        })?;
+
     let mut steps = Vec::new();
     let dev = &plan.target_device;
     let p1 = partition_path(dev, 1);
@@ -579,17 +589,8 @@ pub fn execute_install(
         if vmlinuz_src.is_file() {
             fs::copy(&vmlinuz_src, esp_boot.join(format!("vmlinuz-{kernel_rel}")))?;
         }
-        let has_initramfs = if let Some(ref ir) = req.initramfs_path {
-            if ir.is_file() {
-                fs::copy(ir, esp_boot.join(format!("initramfs-{kernel_rel}.img")))?;
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        let grub_cfg = render_grub_cfg(&luks_uuid, kernel_rel, has_initramfs);
+        fs::copy(initramfs, esp_boot.join(format!("initramfs-{kernel_rel}.img")))?;
+        let grub_cfg = render_grub_cfg(&luks_uuid, kernel_rel, true);
         fs::write(esp_grub.join("grub.cfg"), &grub_cfg)?;
         fs::write(target_mnt.join("boot/grub/grub.cfg"), &grub_cfg)?;
 
@@ -740,6 +741,15 @@ mod tests {
         req2.confirm_destructive_format = false;
         let err = execute_install(&req2, &sys, &mnt).unwrap_err();
         assert!(err.to_string().contains("confirm-destructive-format"), "{err}");
+
+        let fake_disk = "furrbyte-test-no-device";
+        req2.target_device = format!("/dev/{fake_disk}");
+        req2.confirm_destructive_format = true;
+        let (fake_sys, fake_mounts) = make_fake_sysfs(
+            td.path(), fake_disk, &req2.expect_serial, req2.expect_size_bytes, "",
+        );
+        let err = execute_install(&req2, &fake_sys, &fake_mounts).unwrap_err();
+        assert!(err.to_string().contains("existing --initramfs image"), "{err}");
 
         let fstab = render_fstab("1234-ABCD", "aaaa-bbbb");
         assert!(fstab.contains("subvol=@,compress=zstd:1"));

@@ -1,21 +1,36 @@
 #include "installer_bridge.h"
 
 #include <QProcess>
+#include <unistd.h>
 
-QString InstallerBridge::invokeBackend(const QStringList &args, int *rcOut) {
+QString InstallerBridge::invokeBackend(const QStringList &args, int *rcOut, const QByteArray &input, bool elevate) {
     m_busy = true;
     emit busyChanged();
     QProcess proc;
-    proc.start("/usr/bin/furrbyte-installer", args);
-    proc.waitForFinished(600000);
-    if (rcOut) {
-        *rcOut = proc.exitCode();
+    QString program = "/usr/bin/furrbyte-installer";
+    QStringList backendArgs = args;
+    if (elevate && geteuid() != 0) {
+        backendArgs.prepend(program);
+        program = "/usr/bin/pkexec";
     }
+    proc.start(program, backendArgs);
+    bool finished = false;
+    if (proc.waitForStarted()) {
+        if (!input.isEmpty()) {
+            proc.write(input);
+        }
+        proc.closeWriteChannel();
+        finished = proc.waitForFinished(600000);
+    }
+    *rcOut = finished && proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -1;
     const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
     const QString err = QString::fromUtf8(proc.readAllStandardError()).trimmed();
     m_busy = false;
     emit busyChanged();
-    return out.isEmpty() ? err : out;
+    if (!finished) {
+        return proc.errorString();
+    }
+    return *rcOut == 0 || err.isEmpty() ? out : err;
 }
 
 QString InstallerBridge::probeDevice(const QString &device) {
@@ -37,10 +52,10 @@ QString InstallerBridge::generatePlan(const QString &device, const QString &seri
         "--expect-size-bytes", sizeBytes,
         "--hostname", hostname,
         "--username", username,
-        "--luks-passphrase", passphrase,
+        "--luks-passphrase-stdin",
         "--packages-dir", packagesDir,
         "--pubkey", pubkeyPath,
-    }, &rc);
+    }, &rc, passphrase.toUtf8());
     m_planJson = out;
     emit planJsonChanged();
     m_statusText = rc == 0 ? "Installation plan validated (zero disk writes)" : ("Plan rejected: " + out);
@@ -58,17 +73,17 @@ QString InstallerBridge::runInstall(const QString &device, const QString &serial
         "--expect-size-bytes", sizeBytes,
         "--hostname", hostname,
         "--username", username,
-        "--luks-passphrase", passphrase,
+        "--luks-passphrase-stdin",
         "--packages-dir", packagesDir,
         "--pubkey", pubkeyPath,
     };
     if (dryRun) {
         args << "--dry-run";
     } else {
-        args << "--confirm-destructive-format";
+        args << "--confirm-destructive-format" << "--initramfs" << "/run/furrbyte-live/live/initramfs.img";
     }
     int rc = -1;
-    const QString out = invokeBackend(args, &rc);
+    const QString out = invokeBackend(args, &rc, passphrase.toUtf8(), !dryRun);
     m_planJson = out;
     emit planJsonChanged();
     m_statusText = rc == 0 ? (dryRun ? "Dry-run passed" : "Installation completed cleanly") : ("Install failed: " + out);

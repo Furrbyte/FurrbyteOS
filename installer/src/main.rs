@@ -1,7 +1,8 @@
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use furrbyte_installer::{
     build_install_plan, execute_install, probe_block_device, InstallRequest,
 };
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -10,6 +11,26 @@ use std::process::ExitCode;
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Args)]
+struct LuksPassphrase {
+    #[arg(long, required_unless_present = "luks_passphrase_stdin", conflicts_with = "luks_passphrase_stdin")]
+    luks_passphrase: Option<String>,
+    /// Read the passphrase from standard input up to EOF.
+    #[arg(long)]
+    luks_passphrase_stdin: bool,
+}
+
+impl LuksPassphrase {
+    fn read(self) -> io::Result<String> {
+        if let Some(value) = self.luks_passphrase {
+            return Ok(value);
+        }
+        let mut value = String::new();
+        io::stdin().read_to_string(&mut value)?;
+        Ok(value)
+    }
 }
 
 #[derive(Subcommand)]
@@ -43,8 +64,8 @@ enum Cmd {
         initramfs: Option<PathBuf>,
         #[arg(long, default_value_t = 512)]
         esp_mib: u64,
-        #[arg(long)]
-        luks_passphrase: String,
+        #[command(flatten)]
+        luks_passphrase: LuksPassphrase,
     },
     /// Execute Furrbyte installation (supports --dry-run; destructive mode requires --confirm-destructive-format)
     Install {
@@ -62,8 +83,8 @@ enum Cmd {
         user_password: String,
         #[arg(long, default_value = "furrbyte-root")]
         root_password: String,
-        #[arg(long)]
-        luks_passphrase: String,
+        #[command(flatten)]
+        luks_passphrase: LuksPassphrase,
         #[arg(long, default_value = "UTC")]
         timezone: String,
         #[arg(long, default_value = "en_US.UTF-8")]
@@ -116,7 +137,7 @@ fn run(cli: Cli) -> Result<String, Box<dyn std::error::Error>> {
                 username,
                 user_password: String::new(),
                 root_password: String::new(),
-                luks_passphrase,
+                luks_passphrase: luks_passphrase.read()?,
                 timezone,
                 locale,
                 packages_dir,
@@ -156,7 +177,7 @@ fn run(cli: Cli) -> Result<String, Box<dyn std::error::Error>> {
                 username,
                 user_password,
                 root_password,
-                luks_passphrase,
+                luks_passphrase: luks_passphrase.read()?,
                 timezone,
                 locale,
                 packages_dir,

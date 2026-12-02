@@ -9,6 +9,20 @@ ApplicationWindow {
     visible: true
     title: "Furrbyte Linux Installer (UEFI + LUKS2 + Btrfs)"
 
+    Dialog {
+        id: confirmFormat
+        anchors.centerIn: parent
+        title: "Erase target disk?"
+        modal: true
+        standardButtons: Dialog.Yes | Dialog.Cancel
+        Label {
+            text: "All data on " + devField.text + " (serial " + serialField.text + ") will be erased."
+        }
+        onAccepted: installerBridge.runInstall(devField.text, serialField.text, sizeField.text,
+                                               hostField.text, userField.text, passField.text,
+                                               pkgsField.text, pubField.text, false)
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 16
@@ -70,9 +84,7 @@ ApplicationWindow {
             Button {
                 text: "Format & Install (LUKS2 + Btrfs)"
                 enabled: !installerBridge.busy
-                onClicked: installerBridge.runInstall(devField.text, serialField.text, sizeField.text,
-                                                      hostField.text, userField.text, passField.text,
-                                                      pkgsField.text, pubField.text, false)
+                onClicked: confirmFormat.open()
             }
         }
 
