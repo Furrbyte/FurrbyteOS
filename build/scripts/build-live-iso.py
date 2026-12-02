@@ -2,6 +2,7 @@
 """Furrbyte Linux M9 UEFI Live ISO Builder (SquashFS+Zstd + OverlayFS + Recovery + Signed .fur Installer Pool).
 
 Never includes private signing keys, development secrets, or build-host machine-id.
+Supports deterministic timestamps via --source-date-epoch for reproducible ISO builds.
 """
 from __future__ import annotations
 
@@ -28,6 +29,30 @@ def run_cmd(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = 
     return subprocess.run(cmd, env=env, text=True, check=check)
 
 
+def discover_kernel_release(boot_dir: Path) -> str:
+    candidates: list[str] = []
+    for p in boot_dir.iterdir():
+        if p.is_symlink() or not p.is_file():
+            continue
+        if p.name.startswith("vmlinuz-"):
+            rel = p.name.removeprefix("vmlinuz-")
+            if rel and rel != "furrbyte":
+                candidates.append(rel)
+    if not candidates:
+        raise FileNotFoundError(f"Missing kernel image under {boot_dir}")
+
+    def sort_key(rel: str) -> tuple[list[int], str]:
+        nums: list[int] = []
+        for part in rel.replace("-", ".").replace("_", ".").split("."):
+            if part.isdigit():
+                nums.append(int(part))
+            else:
+                break
+        return nums, rel
+
+    return max(candidates, key=sort_key)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build bootable UEFI Furrbyte Linux Live ISO.")
     ap.add_argument("--workspace", type=Path, required=True)
@@ -37,9 +62,12 @@ def main() -> int:
     ap.add_argument("--initramfs", type=Path, required=True, help="Unified Furrbyte initramfs image.")
     ap.add_argument("--xorriso", type=Path, required=True, help="Path to xorriso binary.")
     ap.add_argument("--output", type=Path, required=True, help="Output .iso path.")
-    ap.add_argument("--kernel-rel", type=str, default="6.18.10-furrbyte-alpha")
+    ap.add_argument("--kernel-rel", type=str, default="auto", help="Kernel release or 'auto' to discover vmlinuz-*.")
+    ap.add_argument("--source-date-epoch", type=int, default=1700000000, help="Deterministic epoch for ISO timestamps.")
     args = ap.parse_args()
 
+    epoch = int(args.source_date_epoch)
+    iso_mod_date = datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y%m%d%H%M%S00")
     ws = args.workspace.resolve()
     rootfs = args.rootfs.resolve()
     out_iso = args.output.resolve()
@@ -66,22 +94,33 @@ def main() -> int:
             f"""
             cp -a '{rootfs}' '{live_root}'
             install -Dm0755 '{args.installer_bin.resolve()}' '{live_root}/usr/bin/furrbyte-installer'
+            if chroot '{live_root}' /usr/bin/getent group wheel >/dev/null 2>&1 && \
+               chroot '{live_root}' /usr/bin/getent passwd furuser >/dev/null 2>&1; then
+              chroot '{live_root}' /usr/sbin/usermod -aG wheel furuser || true
+            fi
             # Sanitize identity, live fstab (OverlayFS root), & ensure ZERO private keys leak into the Live ISO
             : > '{live_root}/etc/machine-id'
-            printf '# Furrbyte Linux Live ISO (OverlayFS root)\n' > '{live_root}/etc/fstab'
+            printf '# Furrbyte Linux Live ISO (OverlayFS root)\\n' > '{live_root}/etc/fstab'
             rm -rf '{live_root}/var/log/journal'/* '{live_root}/tmp'/* '{live_root}/var/tmp'/* '{live_root}/root/.bash_history' '{live_root}/home/furuser/.bash_history'
             # Fail closed if any private key exists inside sanitized live rootfs
             if find '{live_root}/etc' '{live_root}/root' '{live_root}/home' -type f -name '*.key' | grep -q .; then
               echo "FATAL: Private key found inside live rootfs!" >&2
               exit 1
             fi
+            for p in etc/machine-id etc/fstab etc/group etc/gshadow etc/group- etc/gshadow- usr/bin/furrbyte-installer; do
+              [ -e "{live_root}/$p" ] && touch -h -d '@{epoch}' "{live_root}/$p" || true
+            done
             """,
         ],
         check=True,
     )
 
-    # Copy kernel & unified initramfs onto ISO
-    vmlinuz = live_root / "boot" / f"vmlinuz-{args.kernel_rel}"
+    kernel_rel = (
+        discover_kernel_release(live_root / "boot")
+        if args.kernel_rel == "auto"
+        else args.kernel_rel
+    )
+    vmlinuz = live_root / "boot" / f"vmlinuz-{kernel_rel}"
     if not vmlinuz.is_file():
         raise FileNotFoundError(f"Missing kernel image: {vmlinuz}")
     shutil.copy2(vmlinuz, iso_tree / "live" / "vmlinuz")
@@ -91,23 +130,21 @@ def main() -> int:
     latest_by_pkg: dict[str, Path] = {}
     for pdir in args.packages_dir:
         for fp in sorted(pdir.resolve().glob("*.fur")):
-            # Package filename convention: <name>-<ver>-<rel>-x86_64.fur
             stem = fp.name.removesuffix("-x86_64.fur")
             parts = stem.rsplit("-", 2)
             pkg_name = parts[0] if len(parts) == 3 else stem
-            # Later --packages-dir overrides earlier ones (e.g. M5 kernel 6.18.10-2 overrides M3.3 6.18.10-1)
             latest_by_pkg[pkg_name] = fp
 
     for pkg_name, fp in sorted(latest_by_pkg.items()):
         shutil.copy2(fp, iso_tree / "packages" / fp.name)
-    print(f"[M9] Embedded {len(latest_by_pkg)} signed .fur packages onto ISO /packages/.", flush=True)
+    print(f"[M9] Embedded {len(latest_by_pkg)} signed .fur packages onto ISO /packages/ (kernel={kernel_rel}).", flush=True)
 
-    # Build SquashFS+Zstd using Furrbyte's native mksquashfs inside target loader
+    # Build deterministic SquashFS+Zstd using Furrbyte's native mksquashfs inside target loader
     mksquashfs = rootfs / "usr/bin/mksquashfs"
     ld_linux = rootfs / "usr/lib/ld-linux-x86-64.so.2"
     ld_path = rootfs / "usr/lib"
     sqfs_out = iso_tree / "live" / "filesystem.squashfs"
-    print(f"[M9] Compressing SquashFS+Zstd -> {sqfs_out}...", flush=True)
+    print(f"[M9] Compressing deterministic SquashFS+Zstd -> {sqfs_out}...", flush=True)
     subprocess.run(
         [
             "podman",
@@ -123,6 +160,10 @@ def main() -> int:
             "zstd",
             "-Xcompression-level",
             "6",
+            "-mkfs-time",
+            str(epoch),
+            "-all-time",
+            str(epoch),
             "-noappend",
             "-no-progress",
         ],
@@ -153,7 +194,7 @@ def main() -> int:
         newline="\n",
     )
 
-    # Build standalone UEFI BOOTX64.EFI using Furrbyte chroot grub-mkstandalone embedding grub.cfg
+    # Build standalone UEFI BOOTX64.EFI with SOURCE_DATE_EPOCH
     efi_boot_bin = stage / "BOOTX64.EFI"
     subprocess.run(
         [
@@ -168,29 +209,44 @@ def main() -> int:
             "-c",
             f"""
             ROOT='{live_root}'
+            export SOURCE_DATE_EPOCH='{epoch}'
+            export TZ=UTC
             cp '{grub_cfg}' "$ROOT/tmp/live-grub.cfg"
-            chroot "$ROOT" /usr/bin/grub-mkstandalone \
+            touch -d '@{epoch}' "$ROOT/tmp/live-grub.cfg"
+            chroot "$ROOT" /usr/bin/env SOURCE_DATE_EPOCH='{epoch}' TZ=UTC /usr/bin/grub-mkstandalone \
               -O x86_64-efi \
               -o /tmp/BOOTX64.EFI \
               --modules="part_gpt ext2 btrfs fat iso9660 search search_label search_fs_uuid linux normal serial terminal terminfo configfile echo all_video efi_gop" \
               "boot/grub/grub.cfg=/tmp/live-grub.cfg"
             cp "$ROOT/tmp/BOOTX64.EFI" '{efi_boot_bin}'
+            touch -d '@{epoch}' '{efi_boot_bin}'
             rm -f "$ROOT/tmp/live-grub.cfg" "$ROOT/tmp/BOOTX64.EFI"
             """,
         ],
         check=True,
     )
 
-    # Create FAT16 El Torito UEFI boot image (16 MiB)
+    # Create deterministic FAT16 El Torito UEFI boot image (16 MiB)
     efiboot_img = iso_tree / "boot" / "efiboot.img"
-    env_mt = {**os.environ, "MTOOLS_SKIP_CHECK": "1"}
+    env_mt = {**os.environ, "MTOOLS_SKIP_CHECK": "1", "SOURCE_DATE_EPOCH": str(epoch), "TZ": "UTC"}
     run_cmd(["truncate", "-s", "16M", str(efiboot_img)])
-    run_cmd(["mkfs.vfat", "-F", "16", "-n", "EFIBOOT", str(efiboot_img)])
+    mkfs_inv = subprocess.run(
+        ["mkfs.vfat", "--invariant", "-F", "16", "-i", "46555252", "-n", "EFIBOOT", str(efiboot_img)],
+        env=env_mt,
+        text=True,
+        capture_output=True,
+    )
+    if mkfs_inv.returncode != 0:
+        print(f"[M9] NOTE: mkfs.vfat --invariant failed ({mkfs_inv.stderr.strip()}); falling back to volume-id format")
+        run_cmd(["mkfs.vfat", "-F", "16", "-i", "46555252", "-n", "EFIBOOT", str(efiboot_img)], env=env_mt)
     run_cmd(["mmd", "-i", str(efiboot_img), "::/EFI", "::/EFI/BOOT"], env=env_mt)
-    run_cmd(["mcopy", "-i", str(efiboot_img), str(efi_boot_bin), "::/EFI/BOOT/BOOTX64.EFI"], env=env_mt)
+    run_cmd(["mcopy", "-m", "-i", str(efiboot_img), str(efi_boot_bin), "::/EFI/BOOT/BOOTX64.EFI"], env=env_mt)
 
-    # Create UEFI-bootable ISO9660 via xorriso
-    print(f"[M9] Creating UEFI Live ISO -> {out_iso}...", flush=True)
+    # Normalize every timestamp in iso_tree before xorriso
+    run_cmd(["find", str(iso_tree), "-exec", "touch", "-h", "-d", f"@{epoch}", "{}", "+"])
+
+    # Create UEFI-bootable ISO9660 via xorriso with fixed SOURCE_DATE_EPOCH and modification-date
+    print(f"[M9] Creating deterministic UEFI Live ISO -> {out_iso}...", flush=True)
     run_cmd(
         [
             str(args.xorriso.resolve()),
@@ -206,10 +262,12 @@ def main() -> int:
             "boot/efiboot.img",
             "-no-emul-boot",
             "-isohybrid-gpt-basdat",
+            "--modification-date=" + iso_mod_date,
             "-output",
             str(out_iso),
             str(iso_tree),
-        ]
+        ],
+        env=env_mt,
     )
 
     iso_sha = sha256_file(out_iso)
@@ -217,10 +275,11 @@ def main() -> int:
     report = {
         "schema_version": 1,
         "built_at_utc": datetime.now(timezone.utc).isoformat(),
+        "source_date_epoch": epoch,
         "iso_path": str(out_iso),
         "iso_sha256": iso_sha,
         "iso_size_bytes": iso_size,
-        "kernel_release": args.kernel_rel,
+        "kernel_release": kernel_rel,
         "embedded_packages_count": len(latest_by_pkg),
         "sanitized_machine_id": True,
         "private_keys_present": False,

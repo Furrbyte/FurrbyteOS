@@ -244,6 +244,7 @@ def main() -> int:
                 record("m8-installed-audio", verify_default_audio_sink(sess2) == 0, "WirePlumber exposed a default audio sink to furuser")
 
             rc_fs, out_fs = sess2.run_cmd(
+                "uname -r && openssl version && curl --version | head -n 1 && "
                 "for m in / /home /var/log /.snapshots /boot/efi; do findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS \"$m\" || exit 1; done && "
                 "cryptsetup status furrbyte_root | head -n 5 && "
                 "aa-enabled && nft list table inet furrbyte_filter | grep -q 'policy drop' && "
@@ -255,18 +256,31 @@ def main() -> int:
                 sess2.run_cmd("systemctl --failed --no-pager")
             record(
                 "m8-btrfs-subvols-security-and-furpkg",
-                rc_fs == 0 and "btrfs" in out_fs and "subvol=/@" in out_fs and "subvol=/@home" in out_fs and "INSTALLED_SYSTEM_VERIFIED=1" in out_fs,
-                "Verified Btrfs @/@home/@var-log/@snapshots, LUKS2, AppArmor, nftables, 0 failed units, and furpkg",
+                rc_fs == 0
+                and "6.18.66-furrbyte-alpha" in out_fs
+                and "OpenSSL 3.6.5" in out_fs
+                and "curl 8.23.0" in out_fs
+                and "btrfs" in out_fs
+                and "subvol=/@" in out_fs
+                and "subvol=/@home" in out_fs
+                and "INSTALLED_SYSTEM_VERIFIED=1" in out_fs,
+                "Verified Linux 6.18.66, OpenSSL 3.6.5, curl 8.23.0, Btrfs subvols, LUKS2, AppArmor, nftables, 0 failed units, and furpkg",
             )
 
-            # Live networking + remote VPS TUF repo check from installed encrypted system!
+            # Live networking + remote VPS TUF repo check + live repo-install from installed encrypted system!
             rc_net, out_net = sess2.run_cmd(
                 "for i in $(seq 1 20); do ip -4 addr show | grep -q '10\\.0\\.2\\.' && break; sleep 1; done; "
                 "furpkg repo-add --root / --allow-live-root --name vps-dev --url http://2.27.106.95:8080 --trusted-root /etc/furpkg/dev-repo-root.json && "
-                "furpkg --now-utc 2026-12-02T10:00:00Z repo-sync --root / --allow-live-root --name vps-dev && "
-                "echo INSTALLED_NET_TUF_OK=1"
+                "furpkg repo-sync --root / --allow-live-root --name vps-dev && "
+                "furpkg remove --root / --allow-live-root bc && "
+                "furpkg repo-install --root / --allow-live-root --name vps-dev --pubkey /etc/furpkg/dev-pkg.pub bc && "
+                "which bc && echo INSTALLED_NET_TUF_OK=1"
             )
-            record("m8-installed-net-and-vps-tuf", rc_net == 0 and "INSTALLED_NET_TUF_OK=1" in out_net, "Installed OS synced live signed TUF repo from 2.27.106.95:8080")
+            record(
+                "m8-installed-net-and-vps-tuf",
+                rc_net == 0 and "packages=309" in out_net and "INSTALLED_NET_TUF_OK=1" in out_net,
+                "Installed OS synced 309-package live VPS TUF repo and verified TUF repo-install of bc",
+            )
 
             # Reboot persistence test: reboot -> re-unlock LUKS2 -> login -> poweroff
             sess2.cursor = len(sess2.clean_history)

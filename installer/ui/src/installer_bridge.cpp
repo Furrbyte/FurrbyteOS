@@ -1,11 +1,14 @@
 #include "installer_bridge.h"
 
+#include <QEventLoop>
 #include <QProcess>
+#include <QTimer>
 #include <unistd.h>
 
 QString InstallerBridge::invokeBackend(const QStringList &args, int *rcOut, const QByteArray &input, bool elevate) {
     m_busy = true;
     emit busyChanged();
+
     QProcess proc;
     QString program = "/usr/bin/furrbyte-installer";
     QStringList backendArgs = args;
@@ -13,20 +16,45 @@ QString InstallerBridge::invokeBackend(const QStringList &args, int *rcOut, cons
         backendArgs.prepend(program);
         program = "/usr/bin/pkexec";
     }
+
+    QEventLoop loop;
+    bool timedOut = false;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        proc.kill();
+        loop.quit();
+    });
+    QObject::connect(&proc, &QProcess::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&proc, &QProcess::errorOccurred, &loop, &QEventLoop::quit);
+
     proc.start(program, backendArgs);
-    bool finished = false;
-    if (proc.waitForStarted()) {
-        if (!input.isEmpty()) {
-            proc.write(input);
-        }
-        proc.closeWriteChannel();
-        finished = proc.waitForFinished(600000);
+    if (!proc.waitForStarted(5000)) {
+        m_busy = false;
+        emit busyChanged();
+        *rcOut = -1;
+        return proc.errorString();
     }
-    *rcOut = finished && proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -1;
+    if (!input.isEmpty()) {
+        proc.write(input);
+    }
+    proc.closeWriteChannel();
+
+    timer.start(600000);
+    loop.exec();
+    timer.stop();
+
+    const bool finished = !timedOut && proc.state() == QProcess::NotRunning && proc.exitStatus() == QProcess::NormalExit;
+    *rcOut = finished ? proc.exitCode() : -1;
     const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
     const QString err = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+
     m_busy = false;
     emit busyChanged();
+    if (timedOut) {
+        return QStringLiteral("Installer process timed out after 600s");
+    }
     if (!finished) {
         return proc.errorString();
     }
@@ -36,9 +64,11 @@ QString InstallerBridge::invokeBackend(const QStringList &args, int *rcOut, cons
 QString InstallerBridge::probeDevice(const QString &device) {
     int rc = -1;
     const QString out = invokeBackend({"probe", "--device", device}, &rc);
+    m_planJson = out;
+    emit planJsonChanged();
     m_statusText = rc == 0 ? "Device probed cleanly" : ("Probe failed: " + out);
     emit statusTextChanged();
-    return out;
+    return rc == 0 ? out : QString();
 }
 
 QString InstallerBridge::generatePlan(const QString &device, const QString &serial, const QString &sizeBytes,

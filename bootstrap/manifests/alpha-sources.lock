@@ -110,11 +110,27 @@ sha256 = "50a6277ec69113f00c5fd45f09e8b97a4b3e32daa35d3a95ab30137a55386cef"
 
 [[sources]]
 name = "curl"
-version = "8.12.1"
-stage = "m6-networking"
-filename = "curl-8.12.1.tar.xz"
-url = "https://curl.se/download/curl-8.12.1.tar.xz"
-sha256 = "0341f1ed97a26c811abaebd37d62b833956792b7607ea3f15d001613c76de202"
+version = "8.23.0"
+stage = "m10-security-refresh"
+filename = "curl-8.23.0.tar.xz"
+url = "https://curl.se/download/curl-8.23.0.tar.xz"
+sha256 = "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5"
+
+[[sources]]
+name = "openssl"
+version = "3.6.5"
+stage = "m10-security-refresh"
+filename = "openssl-3.6.5.tar.gz"
+url = "https://github.com/openssl/openssl/releases/download/openssl-3.6.5/openssl-3.6.5.tar.gz"
+sha256 = "a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98"
+
+[[sources]]
+name = "linux"
+version = "6.18.66"
+stage = "m10-security-refresh"
+filename = "linux-6.18.66.tar.xz"
+url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.66.tar.xz"
+sha256 = "ec20b4abccab56c0656ae93aa869d650b3436edb6a88cf557b66fb44911811a9"
 
 [[sources]]
 name = "pcre2"

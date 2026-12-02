@@ -1,17 +1,17 @@
 # Live ISO Subsystem (`iso/`)
 
-**Status:** Developer Alpha Live ISO verified locally in QEMU and VMware Workstation.
+**Status:** Deterministic Developer Alpha RC2 Live ISO verified end-to-end in QEMU (CLI & graphical KDE Polkit).
 
-The image boots through UEFI and GRUB into a SquashFS root with a writable OverlayFS layer. It includes a signed package set for offline installation. The image builder is [`build-live-iso.py`](../build/scripts/build-live-iso.py).
+The image boots through UEFI and GRUB into a SquashFS root (`Linux 6.18.66-furrbyte-alpha`) with a writable OverlayFS layer. It embeds 309 signed `.fur` archives for offline installation alongside a live 309-package signed TUF repository client. The reproducible image builder is [`build-live-iso.py`](../build/scripts/build-live-iso.py) (`--source-date-epoch 1700000000`, byte-for-bit reproducible across clean builds).
 
-## Test on VMware Workstation
+## Developer Alpha RC2 Image & Checksum
 
-Use `furrbyte-developer-alpha-vmware-fix-x86_64.iso`. Its SHA-256 is `a25084cbbfb9cb86c3ce502686746163b0a915febe82f4a0b40d05cb690ebbd5`.
+Use `furrbyte-developer-alpha-rc2-x86_64.iso` (`4147 MiB` / `4,348,370,944` bytes). Its SHA-256 is `76d8e15d64bb95cd718031435fcfd1082429d37274c9101432cf4a03b1a8966c`.
 
-1. If you received the `.7z.001` and `.7z.002` volumes, put both in the same folder and extract `.001` with 7-Zip. On Windows, use `Get-FileHash -Algorithm SHA256 <iso-path>` to compare the extracted ISO against the hash above.
-2. Create an x86-64 Linux VM with UEFI, 2 virtual CPUs, and 4 GiB of RAM. Connect the ISO as a virtual CD/DVD drive and disable **Accelerate 3D graphics** for this test configuration. A virtual disk is optional for Live.
-3. Boot **Furrbyte Linux Live (UEFI)** from the GRUB menu and sign in as `furuser` with password `furrbyte`.
+1. If you received the `.7z.001` and `.7z.002` volumes, put both in the same folder and extract `.001` with 7-Zip. On Windows, use `Get-FileHash -Algorithm SHA256 <iso-path>` to verify the extracted ISO matches the SHA-256 above.
+2. Create an x86-64 Linux VM with UEFI, 2+ virtual CPUs, 4 GiB of RAM, and an optional disposable virtual disk (12 GiB recommended for testing encrypted installation). On VMware Workstation (`25.0.0`), connect the ISO as a virtual CD/DVD drive (keep **Accelerate 3D graphics** disabled if needed for fallback software/llvmpipe stability).
+3. Boot **Furrbyte Linux Live (UEFI)** from the GRUB menu and sign in as `furuser` with password `furrbyte` (`furuser` belongs to `wheel` for KDE Polkit administrative prompts).
 
-VMware Workstation 25.0.0 verified the Live desktop in this configuration with no virtual sound card. The updated image includes KDE PulseAudioQt 1.8.1, which resolves the black screen after login observed on the previous build. [KDE bug 516975](https://bugs.kde.org/show_bug.cgi?id=516975)
+The prior build verified Live desktop login in VMware Workstation 25.0.0 with PulseAudioQt 1.8.1 ([KDE bug 516975](https://bugs.kde.org/show_bug.cgi?id=516975)). RC2 retains PulseAudioQt 1.8.1, updates core packages (`OpenSSL 3.6.5`, `curl 8.23.0`, `Linux 6.18.66` with `vmwgfx`, `vmxnet3`, `pvscsi`, NVMe, and ES1371/AC97/HDA audio), and passed both CLI (**25/25**) and graphical KDE Polkit (**15/15**) full install cycles in QEMU.
 
-The encrypted installation test uses QEMU and the CLI backend with a disposable 12 GiB virtual disk. See the [verification coverage](../docs/development/current-status.md#developer-alpha) and [installer notes](../installer/README.md).
+See the [verification coverage](../docs/development/current-status.md#developer-alpha), [security review](../docs/security/alpha-security-review.md), and [installer notes](../installer/README.md).

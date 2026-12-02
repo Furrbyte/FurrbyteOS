@@ -3,7 +3,7 @@
 **Furrbyte Linux** is an independent, source-based `x86_64` Linux distribution built from upstream sources using a controlled Linux From Scratch (LFS 13.0-systemd aligned) bootstrap methodology.
 
 > [!IMPORTANT]
-> **Developer Alpha is available as a local VM test image.** It boots KDE Plasma 6 Wayland and supports encrypted installation through the CLI. The latest image fixes a Plasma login crash reproduced in VMware Workstation 25.0.0. See the [Live ISO guide](iso/README.md) for the image name, checksum, and boot instructions. The [project status](docs/development/current-status.md) tracks verification and open release work.
+> **Developer Alpha RC2 is available as a local reproducible VM test image.** It boots KDE Plasma 6 Wayland on Linux `6.18.66` LTS and supports encrypted LUKS2+Btrfs installation via both CLI and the graphical Qt/KDE Polkit installer (`25/25` CLI E2E + `15/15` GUI Polkit E2E verified in QEMU), synced with a live 309-package signed TUF development repository. See the [Live ISO guide](iso/README.md) for the image name, SHA-256 checksum, and VM boot instructions, and the [security review](docs/security/alpha-security-review.md) and [project status](docs/development/current-status.md) for verification details and Beta roadmap items.
 
 ---
 
@@ -12,7 +12,7 @@
 | Area | Decision |
 | --- | --- |
 | Distribution Base | Independent source-based Linux (`x86_64`), LFS 13.0-systemd aligned methodology |
-| Core Toolchain & Init | GNU Binutils `2.46.0`, GCC `15.2.0`, glibc `2.43`, Linux `6.18.10` LTS, systemd `259.1`, Bash `5.3`, GNU Coreutils `9.10` |
+| Core Toolchain & Init | GNU Binutils `2.46.0`, GCC `15.2.0`, glibc `2.43`, Linux `6.18.66` LTS, systemd `259.1`, Bash `5.3`, GNU Coreutils `9.10` |
 | Target Rust Toolchain *(M2 -> M3)* | `rustc 1.93.1` + `cargo 1.93.1` (offline bootstrap from `stage0 1.92.0`, [ADR-0007](docs/architecture/design-decisions/ADR-0007-implementation-stack-and-rust-for-furpkg.md) core stack Accepted) |
 | Boot Infrastructure | UEFI + GPT + GRUB `2.14` (`x86_64-efi`) |
 | Package Management *(M3+)* | Native `furpkg` ecosystem (`.fur` Zstandard-compressed packages, Ed25519 signed repositories) |
@@ -35,8 +35,8 @@
 | [`security/`](security/README.md) | Kernel hardening, AppArmor, encryption, firewall, profiles | Alpha baseline tested (M5) |
 | [`privacy/`](privacy/README.md) | Network, DNS, Everyday/Privacy/Isolated profiles | Alpha networking and profiles tested (M6) |
 | [`desktop/`](desktop/README.md) | KDE Plasma 6, Wayland, SDDM, and desktop applications | Alpha desktop tested in QEMU and VMware (M7) |
-| [`installer/`](installer/README.md) | UEFI/GPT/LUKS2/Btrfs installer backend and frontend | CLI installation and graphical dry run tested (M8) |
-| [`iso/`](iso/README.md) | Live ISO assembly and VM boot instructions | Local Developer Alpha image tested (M9/M10) |
+| [`installer/`](installer/README.md) | UEFI/GPT/LUKS2/Btrfs installer backend and frontend | CLI and graphical Qt/KDE Polkit encrypted installation verified in QEMU (M8/M10) |
+| [`iso/`](iso/README.md) | Live ISO assembly and VM boot instructions | Deterministic RC2 Developer Alpha image verified (`76d8e15d...`, M9/M10) |
 | [`infrastructure/`](infrastructure/README.md) | CI, signing workflows, repository server, release engineering | Planned (M2/M4/M10) |
 | [`branding/`](branding/README.md) | Logo, mascot, icons, wallpapers, brand guidelines | Planned (M7+) |
 | `.github/` | CI workflows (`pytest`, `manifest-check`, shell syntax & LF checks), PR/issue templates | **Implemented** |

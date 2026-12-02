@@ -1,0 +1,4 @@
+// Furrbyte Linux Polkit admin rule: members of wheel (primary desktop user) and root authorize admin actions
+polkit.addAdminRule(function(action, subject) {
+    return ["unix-group:wheel", "unix-user:root"];
+});

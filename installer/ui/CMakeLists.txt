@@ -30,4 +30,5 @@ target_link_libraries(furrbyte-installer-ui PRIVATE
 )
 
 install(TARGETS furrbyte-installer-ui DESTINATION bin)
+install(FILES policy/org.furrbyte.installer.policy DESTINATION share/polkit-1/actions)
 install(FILES data/org.furrbyte.installer.desktop DESTINATION share/applications)

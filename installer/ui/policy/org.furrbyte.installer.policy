@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Furrbyte Linux</vendor>
+  <vendor_url>https://furrbyte.org</vendor_url>
+  <action id="org.furrbyte.installer.install">
+    <description>Partition, encrypt, and install Furrbyte Linux to a target disk</description>
+    <message>Authentication is required to partition, LUKS2-encrypt, and install Furrbyte Linux onto the selected target disk.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/furrbyte-installer</annotate>
+  </action>
+</policyconfig>

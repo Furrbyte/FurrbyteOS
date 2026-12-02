@@ -9,9 +9,9 @@
 | **M5** | **Security Core** | Kernel hardening, AppArmor, firewall, LUKS2 | Alpha baseline tested |
 | **M6** | **Networking & Privacy** | NetworkManager, DNS, `Everyday` / `Privacy` / `Isolated` profiles | Connectivity and profile enforcement tested |
 | **M7** | **Desktop** | KDE Plasma 6, Wayland, Qt 6, SDDM, PipeWire | QEMU desktop and VMware Live login tested |
-| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer | CLI installation and graphical dry run tested. Graphical installation remains pending. |
-| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Local image verified in QEMU and VMware |
-| **M10** | **Alpha** | Integrated first Developer Alpha release | Local test image available. Advisory and backport review remains open. |
+| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer | Complete — CLI (`25/25`) and graphical Qt/KDE Polkit (`15/15`) encrypted installations verified in QEMU |
+| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Complete — Deterministic RC2 ISO verified byte-reproducible (`76d8e15d...`) and tested in QEMU |
+| **M10** | **Alpha** | Integrated first Developer Alpha release | Complete (RC2 Verified) — 309-package VPS TUF mirror (`v37`), focused security fixes (`OpenSSL 3.6.5`, `curl 8.23.0`, `Linux 6.18.66`), SPDX-2.3, and CLI + GUI Polkit QEMU passes |
 
 ---
 

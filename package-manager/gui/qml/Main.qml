@@ -37,6 +37,21 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TextField {
+                    id: installPkgField
+                    placeholderText: "Package name from dev repo..."
+                    Layout.fillWidth: true
+                }
+                Button {
+                    text: "Install from Dev Repo"
+                    enabled: !furpkgBridge.busy && installPkgField.text.trim().length > 0
+                    onClicked: furpkgBridge.installFromRepo("dev", installPkgField.text.trim())
+                }
+            }
+
             ListView {
                 id: pkgList
                 Layout.fillWidth: true

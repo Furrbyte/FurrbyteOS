@@ -1,6 +1,6 @@
 # Current Project Status
 
-**Milestone:** M10 local Developer Alpha verification
+**Milestone:** M10 Developer Alpha RC2 Verified (`furrbyte-developer-alpha-rc2-x86_64.iso`)
 
 **Last Verified:** 2026-12-02 (WSL2 Debian GNU/Linux 13 trixie `6.6.87.2-microsoft-standard-WSL2 x86_64`, `20 vCPU` / `32GB RAM`, Python `3.13.5`, `pytest 8.3.5`, `gpg 2.4.7`, `podman 5.4.2`; Windows 11 Pro `10.0.26300` `AMD64`, Python `3.14.0`, `pytest 9.1.1`)
 
@@ -8,10 +8,10 @@
 
 ## Developer Alpha
 
-- The [Live ISO guide](../../iso/README.md) identifies the local release candidate and covers startup in VMware Workstation.
-- VMware Workstation 25.0.0 verified a live password login and stable Plasma desktop with 3D acceleration disabled and no sound card. The image updates PulseAudioQt to 1.8.1 to fix the session crash.
-- The updated ISO passed all 25 QEMU checks, including Live boot, CLI installation onto a disposable LUKS2+Btrfs disk, detached boot, and the installed desktop. The graphical installer opens in Live. A GUI dry run passed on the preceding build. A complete installation through the graphical UI is pending.
-- The ISO includes 309 signed `.fur` archives. The upstream advisory and backport review remains open. See the [milestone journal](autonomous-progress.md) for test reports and remaining release work.
+- **Deterministic Live ISO:** `furrbyte-developer-alpha-rc2-x86_64.iso` (`4147 MiB` / `4,348,370,944` bytes, SHA-256 `76d8e15d64bb95cd718031435fcfd1082429d37274c9101432cf4a03b1a8966c`) is byte-for-bit reproducible across clean builds with `build-live-iso.py --source-date-epoch 1700000000` (`iso_byte_reproducible: true`, `squashfs_bit_identical: true`, `efiboot_img_bit_identical: true`). See the [Live ISO guide](../../iso/README.md).
+- **QEMU CLI + Graphical E2E (`25/25 PASS`):** `verify_m8_m9_live_install.py` (`qemu-m10-rc2-install.json`) verified UEFI Live Plasma 6 Wayland, device serial/size guardrails, write-free dry run, GPT+ESP+LUKS2+Btrfs install of 309 `.fur` packages, wrong/correct passphrase handling, detached Plasma desktop, WirePlumber audio, `Linux 6.18.66-furrbyte-alpha`, `OpenSSL 3.6.5`, `curl 8.23.0`, live VPS 309-package TUF sync + `repo-install`, AppArmor, `nftables`, 0 failed systemd units, and reboot persistence.
+- **QEMU Graphical KDE Polkit E2E (`15/15 PASS`):** `verify_m10_gui_polkit.py` (`qemu-m10-gui-polkit-install.json`) verified live KDE Polkit Authentication Agent authorization for `furrbyte-pkg-gui` / `pkexec` privileged verify/sync/remove/reinstall and destructive Qt `furrbyte-installer-ui` installation onto `/dev/vda` -> detached encrypted Plasma boot.
+- **Signed TUF Repository & Security Remediation:** All 309 curated signed `.fur` archives are published to the read-only signed VPS mirror (`http://2.27.106.95:8080`, `root=v2`, `targets=v37`, `snapshot=v37`, `timestamp=v37`, zero private keys on VPS). Focused upstream findings (`OpenSSL 3.6.5`, `curl 8.23.0`, `Linux 6.18.66`) are remediated and documented with SPDX-2.3 in [alpha-security-review.md](../security/alpha-security-review.md); full-catalog 309-package CVE tracking and Secure Boot remain scoped for Developer Beta. See the [milestone journal](autonomous-progress.md).
 
 ## 1. Status Legend
 

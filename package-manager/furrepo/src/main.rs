@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
 use libfur::archive::{load_key_file, VerifyOptions};
-use libfur::repo::{repo_add_package, repo_init, repo_rotate_root, repo_verify_dir};
+use libfur::repo::{repo_add_packages, repo_init, repo_rotate_root, repo_verify_dir};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -27,18 +27,20 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Verify and add a .fur package to the repository, publishing metadata atomically
+    /// Verify and add one or more .fur packages to the repository, publishing metadata atomically
     Add {
         #[arg(long)]
         repo_dir: PathBuf,
         #[arg(long)]
         key_dir: PathBuf,
-        #[arg(long)]
-        package: PathBuf,
+        #[arg(long = "package", required = true)]
+        packages: Vec<PathBuf>,
         #[arg(long)]
         pkg_pubkey: Option<PathBuf>,
         #[arg(long)]
         allow_unsigned_pkg: bool,
+        #[arg(long)]
+        allow_privileged_bits: bool,
         #[arg(long)]
         json: bool,
     },
@@ -97,9 +99,10 @@ fn run() -> Result<(), String> {
         Commands::Add {
             repo_dir,
             key_dir,
-            package,
+            packages,
             pkg_pubkey,
             allow_unsigned_pkg,
+            allow_privileged_bits,
             json,
         } => {
             let verifying_key_hex = match &pkg_pubkey {
@@ -109,9 +112,9 @@ fn run() -> Result<(), String> {
             let vopts = VerifyOptions {
                 allow_unsigned: allow_unsigned_pkg,
                 verifying_key_hex,
-                allow_privileged_bits: false,
+                allow_privileged_bits,
             };
-            let rep = repo_add_package(&repo_dir, &key_dir, &package, &vopts, now)
+            let rep = repo_add_packages(&repo_dir, &key_dir, &packages, &vopts, now)
                 .map_err(|e| e.to_string())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep).unwrap());

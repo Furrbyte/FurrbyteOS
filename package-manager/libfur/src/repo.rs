@@ -432,7 +432,25 @@ pub fn repo_add_package(
     verify_opts: &VerifyOptions,
     now: DateTime<Utc>,
 ) -> FurResult<RepoPublishReport> {
-    let verified = verify_package(fur_path, verify_opts, ArchiveLimits::default())?;
+    repo_add_packages(repo_dir, key_dir, &[fur_path.to_path_buf()], verify_opts, now)
+}
+
+/// Add a batch of verified `.fur` packages to the repository in one atomic TUF publication.
+pub fn repo_add_packages(
+    repo_dir: &Path,
+    key_dir: &Path,
+    fur_paths: &[PathBuf],
+    verify_opts: &VerifyOptions,
+    now: DateTime<Utc>,
+) -> FurResult<RepoPublishReport> {
+    if fur_paths.is_empty() {
+        return Err(FurError::RepoError("no .fur packages provided to add".to_string()));
+    }
+
+    let limits = ArchiveLimits {
+        allow_privileged_bits: verify_opts.allow_privileged_bits,
+        ..Default::default()
+    };
     let meta_dir = repo_dir.join("metadata");
     let targets_dir = repo_dir.join("targets");
 
@@ -452,35 +470,38 @@ pub fn repo_add_package(
     let mut index: RepoIndex = serde_json::from_slice(&fs::read(targets_dir.join("index.json"))?)
         .map_err(|e| FurError::RepoError(format!("failed reading targets/index.json: {e}")))?;
 
-    let filename = format!("{}.fur", verified.info.package_id());
-    let dest_fur = targets_dir.join(&filename);
-    let fur_bytes = fs::read(fur_path)?;
-    atomic_write_bytes(&dest_fur, &fur_bytes)?;
-    let (sha, len) = sha256_file(&dest_fur)?;
+    for fur_path in fur_paths {
+        let verified = verify_package(fur_path, verify_opts, limits.clone())?;
+        let filename = format!("{}.fur", verified.info.package_id());
+        let dest_fur = targets_dir.join(&filename);
+        let fur_bytes = fs::read(fur_path)?;
+        atomic_write_bytes(&dest_fur, &fur_bytes)?;
+        let (sha, len) = sha256_file(&dest_fur)?;
 
-    let entry = RepoPackageEntry {
-        name: verified.info.name.clone(),
-        version: verified.info.version.clone(),
-        release: verified.info.release,
-        architecture: verified.info.architecture.clone(),
-        description: verified.info.description.clone(),
-        license: verified.info.license.clone(),
-        filename: filename.clone(),
-        sha256: sha,
-        length: len,
-        dependencies: verified.info.dependencies.clone(),
-        conflicts: verified.info.conflicts.clone(),
-        provides: verified.info.provides.clone(),
-    };
+        let entry = RepoPackageEntry {
+            name: verified.info.name.clone(),
+            version: verified.info.version.clone(),
+            release: verified.info.release,
+            architecture: verified.info.architecture.clone(),
+            description: verified.info.description.clone(),
+            license: verified.info.license.clone(),
+            filename,
+            sha256: sha,
+            length: len,
+            dependencies: verified.info.dependencies.clone(),
+            conflicts: verified.info.conflicts.clone(),
+            provides: verified.info.provides.clone(),
+        };
 
-    // Replace existing entry with same (name, version, release, arch) or append & sort canonically
-    index.packages.retain(|p| {
-        !(p.name == entry.name
-            && p.version == entry.version
-            && p.release == entry.release
-            && p.architecture == entry.architecture)
-    });
-    index.packages.push(entry);
+        index.packages.retain(|p| {
+            !(p.name == entry.name
+                && p.version == entry.version
+                && p.release == entry.release
+                && p.architecture == entry.architecture)
+        });
+        index.packages.push(entry);
+    }
+
     index.packages.sort_by(|a, b| {
         a.name
             .cmp(&b.name)
@@ -1511,5 +1532,79 @@ mod tests {
         assert_eq!(fs::read(client_root.join("usr/bin/rapp")).unwrap(), b"APP_V3");
         let pkgs = list_packages(&open_db(&client_root, false).unwrap()).unwrap();
         assert_eq!(pkgs.len(), 2);
+    }
+
+    #[test]
+    fn tuf_repo_batch_add_and_privileged_bits_policy() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let repo_dir = tmp.path().join("repo");
+        let key_dir = tmp.path().join("keys");
+        let t0 = DateTime::parse_from_rfc3339("2026-12-02T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        repo_init(&repo_dir, &key_dir, t0).unwrap();
+
+        let p1 = make_pkg(tmp.path(), "b1", "1.0", vec![], b"B1");
+        let p2 = make_pkg(tmp.path(), "b2", "1.0", vec![], b"B2");
+
+        let st_priv = tmp.path().join("st-priv");
+        fs::create_dir_all(st_priv.join("usr/bin")).unwrap();
+        let bin_priv = st_priv.join("usr/bin/helper");
+        fs::write(&bin_priv, b"SUID").unwrap();
+        fs::set_permissions(&bin_priv, fs::Permissions::from_mode(0o4755)).unwrap();
+        let priv_info = FurInfo {
+            schema_version: FUR_SCHEMA_VERSION,
+            name: "bpriv".to_string(),
+            version: "1.0".to_string(),
+            release: 1,
+            architecture: "x86_64".to_string(),
+            description: "Privileged test helper".to_string(),
+            license: "MIT".to_string(),
+            upstream_url: "https://example.org".to_string(),
+            build_source_id: "bpriv".to_string(),
+            build_epoch: 1744156800,
+            dependencies: Vec::new(),
+            conflicts: Vec::new(),
+            provides: Vec::new(),
+            replaces: Vec::new(),
+            config_files: Vec::new(),
+            triggers: Vec::new(),
+        };
+        let p_priv = tmp.path().join("bpriv-1.0-1-x86_64.fur");
+        pack_package(
+            &st_priv,
+            &priv_info,
+            &p_priv,
+            None,
+            ArchiveLimits {
+                allow_privileged_bits: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let opts_default = VerifyOptions {
+            allow_unsigned: true,
+            allow_privileged_bits: false,
+            ..Default::default()
+        };
+        let batch_rep = repo_add_packages(&repo_dir, &key_dir, &[p1, p2], &opts_default, t0).unwrap();
+        assert_eq!(batch_rep.package_count, 2);
+        assert_eq!(batch_rep.targets_version, 2);
+
+        // Must reject privileged bits unless allow_privileged_bits is set
+        assert!(repo_add_packages(&repo_dir, &key_dir, &[p_priv.clone()], &opts_default, t0).is_err());
+
+        let opts_priv = VerifyOptions {
+            allow_unsigned: true,
+            allow_privileged_bits: true,
+            ..Default::default()
+        };
+        let rep_priv = repo_add_packages(&repo_dir, &key_dir, &[p_priv], &opts_priv, t0).unwrap();
+        assert_eq!(rep_priv.package_count, 3);
+        let ver = repo_verify_dir(&repo_dir, &repo_dir.join("metadata/1.root.json"), t0).unwrap();
+        assert_eq!(ver.package_count, 3);
     }
 }

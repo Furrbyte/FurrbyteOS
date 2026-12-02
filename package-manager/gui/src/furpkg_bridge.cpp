@@ -1,9 +1,11 @@
 #include "furpkg_bridge.h"
 
+#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QTimer>
 
 FurpkgBridge::FurpkgBridge(QObject *parent) : QObject(parent) {
     refreshInstalled();
@@ -20,15 +22,42 @@ QString FurpkgBridge::runCommand(const QString &program, const QStringList &args
     m_busy = true;
     emit busyChanged();
     QProcess proc;
+    QEventLoop loop;
+    bool timedOut = false;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        proc.kill();
+        loop.quit();
+    });
+    QObject::connect(&proc, &QProcess::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&proc, &QProcess::errorOccurred, &loop, &QEventLoop::quit);
+
     proc.start(program, args);
-    const bool finished = proc.waitForStarted() && proc.waitForFinished(120000);
+    if (!proc.waitForStarted(5000)) {
+        if (exitCode) {
+            *exitCode = -1;
+        }
+        m_busy = false;
+        emit busyChanged();
+        return proc.errorString();
+    }
+    timer.start(120000);
+    loop.exec();
+    timer.stop();
+
+    const bool finished = !timedOut && proc.state() == QProcess::NotRunning && proc.exitStatus() == QProcess::NormalExit;
     if (exitCode) {
-        *exitCode = finished && proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -1;
+        *exitCode = finished ? proc.exitCode() : -1;
     }
     const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
     const QString err = QString::fromUtf8(proc.readAllStandardError()).trimmed();
     m_busy = false;
     emit busyChanged();
+    if (timedOut) {
+        return QStringLiteral("Package command timed out after 120s");
+    }
     if (!finished) {
         return proc.errorString();
     }

@@ -261,6 +261,47 @@ pub fn discover_fur_packages(packages_dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(pkgs)
 }
 
+/// Discover the installed kernel release under `<root>/boot` (`vmlinuz-<rel>`), skipping symlinks.
+pub fn discover_kernel_release(boot_dir: &Path) -> Result<String> {
+    if !boot_dir.is_dir() {
+        return Err(InstallerError::Validation(format!(
+            "boot directory does not exist: {}",
+            boot_dir.display()
+        )));
+    }
+    let mut kernels = Vec::new();
+    for entry in fs::read_dir(boot_dir)? {
+        let entry = entry?;
+        let meta = fs::symlink_metadata(entry.path())?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Some(fname) = entry.file_name().to_str().map(|s| s.to_string()) else {
+            continue;
+        };
+        if let Some(rel) = fname.strip_prefix("vmlinuz-") {
+            if !rel.is_empty() && rel != "furrbyte" {
+                kernels.push(rel.to_string());
+            }
+        }
+    }
+    kernels.sort_by(|a, b| {
+        let key = |s: &str| -> Vec<u64> {
+            s.split(['.', '-', '_'])
+                .take_while(|p| p.chars().all(|c| c.is_ascii_digit()))
+                .filter_map(|p| p.parse::<u64>().ok())
+                .collect()
+        };
+        key(a).cmp(&key(b)).then_with(|| a.cmp(b))
+    });
+    kernels.pop().ok_or_else(|| {
+        InstallerError::Validation(format!(
+            "no vmlinuz-* kernel image found in {}",
+            boot_dir.display()
+        ))
+    })
+}
+
 pub fn build_install_plan(
     req: &InstallRequest,
     sys_block_root: &Path,
@@ -559,11 +600,22 @@ pub fn execute_install(
         }
         // Empty machine-id so installed OS generates unique identity on first boot
         fs::write(target_mnt.join("etc/machine-id"), "")?;
-        // Apply requested user and root passwords if chpasswd is available in target rootfs
+        // Apply requested primary user (add to wheel for Polkit admin auth) and passwords
+        let root_str = target_mnt.to_str().unwrap();
+        if run_cmd("chroot", &[root_str, "/usr/bin/getent", "passwd", &req.username], None).is_err() {
+            run_cmd(
+                "chroot",
+                &[root_str, "/usr/sbin/useradd", "-m", "-s", "/bin/bash", &req.username],
+                None,
+            )?;
+        }
+        if run_cmd("chroot", &[root_str, "/usr/bin/getent", "group", "wheel"], None).is_ok() {
+            let _ = run_cmd("chroot", &[root_str, "/usr/sbin/usermod", "-aG", "wheel", &req.username], None);
+        }
         let pw_payload = format!("root:{}\n{}:{}\n", req.root_password, req.username, req.user_password);
         let _ = run_cmd(
             "chroot",
-            &[target_mnt.to_str().unwrap(), "/usr/sbin/chpasswd"],
+            &[root_str, "/usr/sbin/chpasswd"],
             Some(pw_payload.as_bytes()),
         );
 
@@ -574,8 +626,26 @@ pub fn execute_install(
             let _ = fs::copy(&req.pubkey_path, target_furpkg_etc.join("dev-pkg.pub"));
         }
         let live_tuf_root = Path::new("/etc/furpkg/dev-repo-root.json");
+        let target_tuf_root = target_furpkg_etc.join("dev-repo-root.json");
         if live_tuf_root.is_file() {
-            let _ = fs::copy(live_tuf_root, target_furpkg_etc.join("dev-repo-root.json"));
+            let _ = fs::copy(live_tuf_root, &target_tuf_root);
+            if target_tuf_root.is_file() {
+                let _ = run_cmd(
+                    "furpkg",
+                    &[
+                        "repo-add",
+                        "--root",
+                        root_str,
+                        "--name",
+                        "dev",
+                        "--url",
+                        "http://2.27.106.95:8080",
+                        "--trusted-root",
+                        target_tuf_root.to_str().unwrap(),
+                    ],
+                    None,
+                );
+            }
         }
 
         // Copy kernel + initramfs to ESP /boot so GRUB can load them before LUKS2 unlock
@@ -588,13 +658,11 @@ pub fn execute_install(
         fs::create_dir_all(&esp_efi_boot)?;
         fs::create_dir_all(&esp_efi_fb)?;
 
-        let kernel_rel = "6.18.10-furrbyte-alpha";
+        let kernel_rel = discover_kernel_release(&target_mnt.join("boot"))?;
         let vmlinuz_src = target_mnt.join(format!("boot/vmlinuz-{kernel_rel}"));
-        if vmlinuz_src.is_file() {
-            fs::copy(&vmlinuz_src, esp_boot.join(format!("vmlinuz-{kernel_rel}")))?;
-        }
+        fs::copy(&vmlinuz_src, esp_boot.join(format!("vmlinuz-{kernel_rel}")))?;
         fs::copy(initramfs, esp_boot.join(format!("initramfs-{kernel_rel}.img")))?;
-        let grub_cfg = render_grub_cfg(&luks_uuid, kernel_rel, true);
+        let grub_cfg = render_grub_cfg(&luks_uuid, &kernel_rel, true);
         fs::write(esp_grub.join("grub.cfg"), &grub_cfg)?;
         fs::write(target_mnt.join("boot/grub/grub.cfg"), &grub_cfg)?;
 
@@ -784,5 +852,25 @@ mod tests {
         assert!(grub.contains("rd.luks.uuid=luks-uuid-1"));
         assert!(grub.contains("apparmor=1"));
         assert!(grub.contains("initramfs-6.18.10-furrbyte-alpha.img"));
+    }
+
+    #[test]
+    fn discover_kernel_release_ignores_symlinks_and_fails_when_empty() {
+        let td = tempdir().unwrap();
+        let boot = td.path().join("boot");
+        fs::create_dir_all(&boot).unwrap();
+        assert!(discover_kernel_release(&boot).is_err());
+
+        fs::write(boot.join("vmlinuz-6.18.10-furrbyte-alpha"), b"k1").unwrap();
+        fs::write(boot.join("vmlinuz-6.18.66-furrbyte-alpha"), b"k2").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            "vmlinuz-6.18.66-furrbyte-alpha",
+            boot.join("vmlinuz-furrbyte"),
+        )
+        .unwrap();
+
+        let rel = discover_kernel_release(&boot).unwrap();
+        assert_eq!(rel, "6.18.66-furrbyte-alpha");
     }
 }
