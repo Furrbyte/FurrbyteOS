@@ -1,0 +1,43 @@
+# Furrbyte Linux M2 Package Recipe: xz
+
+schema_version = 1
+
+[package]
+name = "xz"
+version = "5.8.2"
+release = 1
+arch = "x86_64"
+license = "0BSD AND LGPL-2.1-or-later"
+description = "XZ Utils data compression utilities and liblzma library"
+homepage = "https://tukaani.org/xz/"
+
+[inputs]
+sources = ["xz"]
+patches = []
+
+[dependencies]
+build = ["bash", "gcc", "make"]
+runtime = ["glibc"]
+
+[build]
+script = "build.sh"
+phases = ["prepare", "build", "check", "install"]
+check_required = true
+source_date_epoch = 1744156800
+default_owner = "root"
+default_group = "root"
+default_uid = 0
+default_gid = 0
+
+[verification]
+expected_files = [
+  "usr/bin/xz",
+  "usr/bin/unxz",
+  "usr/bin/xzcat",
+  "usr/lib/liblzma.so.5",
+  "usr/include/lzma.h",
+]
+elf_binaries = [
+  "usr/bin/xz",
+  "usr/lib/liblzma.so.5.8.2",
+]

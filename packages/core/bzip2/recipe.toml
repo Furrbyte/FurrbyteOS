@@ -1,0 +1,45 @@
+# Furrbyte Linux M2 Package Recipe: bzip2
+
+schema_version = 1
+
+[package]
+name = "bzip2"
+version = "1.0.8"
+release = 1
+arch = "x86_64"
+license = "bzip2-1.0.6"
+description = "High-quality block-sorting file compressor and library"
+homepage = "https://sourceware.org/bzip2/"
+
+[inputs]
+sources = ["bzip2"]
+patches = []
+
+[dependencies]
+build = ["bash", "gcc", "make", "sed"]
+runtime = ["glibc"]
+
+[build]
+script = "build.sh"
+phases = ["prepare", "build", "check", "install"]
+check_required = true
+source_date_epoch = 1744156800
+default_owner = "root"
+default_group = "root"
+default_uid = 0
+default_gid = 0
+
+[verification]
+expected_files = [
+  "usr/bin/bzip2",
+  "usr/bin/bunzip2",
+  "usr/bin/bzcat",
+  "usr/lib/libbz2.so.1.0.8",
+  "usr/lib/libbz2.so.1",
+  "usr/lib/libbz2.so",
+  "usr/include/bzlib.h",
+]
+elf_binaries = [
+  "usr/bin/bzip2",
+  "usr/lib/libbz2.so.1.0.8",
+]

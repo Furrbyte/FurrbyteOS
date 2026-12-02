@@ -154,15 +154,18 @@ def run_qemu_verification(
     ovmf_code: Path,
     ovmf_vars: Path,
     boot_timeout: float = 120.0,
+    serial_log_path: Path | None = None,
+    report_path_override: Path | None = None,
+    milestone: str = "M1.6",
 ) -> dict[str, Any]:
     """Run full UEFI OVMF+KVM boot, furuser session, reboot, and poweroff checks."""
     ws = workspace.resolve()
     artifacts_dir = ws / "artifacts" / "m1.6"
     logs_dir = ws / "logs" / "m1.6"
-    artifacts_dir.mkdir(parents=True, exist_ok=True)
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    serial_log = logs_dir / "qemu-boot-serial.log"
-    report_path = artifacts_dir / "verify-boot.json"
+    serial_log = serial_log_path.resolve() if serial_log_path else (logs_dir / "qemu-boot-serial.log")
+    report_path = report_path_override.resolve() if report_path_override else (artifacts_dir / "verify-boot.json")
+    serial_log.parent.mkdir(parents=True, exist_ok=True)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
 
     checks: list[dict[str, Any]] = []
     if not image_path.is_file():
@@ -324,7 +327,7 @@ def run_qemu_verification(
 
     report = {
         "schema_version": 1,
-        "milestone": "M1.6",
+        "milestone": milestone,
         "passed": passed,
         "verified_at_utc": datetime.now(timezone.utc).isoformat(),
         "image_path": str(image_path),
@@ -337,12 +340,15 @@ def run_qemu_verification(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify Furrbyte M1 UEFI GPT image in QEMU/OVMF+KVM.")
+    parser = argparse.ArgumentParser(description="Verify Furrbyte UEFI GPT image in QEMU/OVMF+KVM.")
     parser.add_argument("--workspace", type=Path, required=True, help="Furrbyte build workspace.")
-    parser.add_argument("--image", type=Path, default=None, help="Path to furrbyte-m1-x86_64.img.")
+    parser.add_argument("--image", type=Path, default=None, help="Path to furrbyte disk image.")
     parser.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--timeout", type=float, default=120.0, help="Seconds to wait per boot cycle.")
+    parser.add_argument("--serial-log", type=Path, default=None, help="Optional path for serial log output.")
+    parser.add_argument("--report", type=Path, default=None, help="Optional path for JSON report output.")
+    parser.add_argument("--milestone", type=str, default="M1.6", help="Milestone tag recorded in JSON report.")
     args = parser.parse_args()
 
     image_path = args.image or (args.workspace.resolve() / "artifacts" / "m1.5" / "furrbyte-m1-x86_64.img")
@@ -352,8 +358,11 @@ def main() -> int:
         ovmf_code=args.ovmf_code,
         ovmf_vars=args.ovmf_vars,
         boot_timeout=args.timeout,
+        serial_log_path=args.serial_log,
+        report_path_override=args.report,
+        milestone=args.milestone,
     )
-    print(f"Verify Boot (M1.6): {'PASS' if report['passed'] else 'FAIL'}")
+    print(f"Verify Boot ({args.milestone}): {'PASS' if report['passed'] else 'FAIL'}")
     for c in report["checks"]:
         print(f"  [{c['status']:4s}] {c['id']}: {c['summary']}")
     print(f"  Serial Log: {report['serial_log']}")

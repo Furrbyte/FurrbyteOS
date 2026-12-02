@@ -14,6 +14,7 @@ from furrbyte_build.m2_builder import (
     compare_m2_manifests,
     fetch_package_sources,
     pack_m2_staging_to_fur,
+    resolve_package_dag,
 )
 from furrbyte_build.manifest import validate_manifests
 from furrbyte_build.system_builder import (
@@ -228,6 +229,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_pack.add_argument("--no-runtime-deps", action="store_true", help="Omit recipe runtime dependencies (standalone M3.0 test mode).")
     p_pack.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
     p_pack.add_argument("--report", type=Path, default=None, help="Write JSON report to file.")
+
+    # package-dag (M2-EXT package dependency graph)
+    p_dag = subparsers.add_parser("package-dag", help="Resolve M2 package build/runtime dependency DAG.")
+    p_dag.add_argument("--packages-dir", type=Path, default=repo_root / "packages", help="Root packages/ directory.")
+    p_dag.add_argument("--target", action="append", default=None, help="Specific package target(s) to resolve.")
+    p_dag.add_argument(
+        "--provided",
+        action="append",
+        default=["glibc", "bash", "gcc", "make", "sed"],
+        help="Base bootstrap packages already present in target rootfs.",
+    )
+    p_dag.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
 
     return parser
 
@@ -589,5 +602,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"(files={payload['file_count']}, sha256={payload['archive_sha256']})"
             )
         return 0
+
+    if args.command == "package-dag":
+        payload = resolve_package_dag(
+            args.packages_dir,
+            targets=args.target,
+            known_provided=set(args.provided or []),
+        )
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Package DAG: {'PASS' if payload['valid'] else 'FAIL'} ({len(payload['build_order'])} packages)")
+            for idx, name in enumerate(payload["build_order"], start=1):
+                print(f"  {idx:2d}. {name}")
+            for err in payload["errors"]:
+                print(f"  [FAIL] {err}")
+        return 0 if payload["valid"] else 2
 
     return 2

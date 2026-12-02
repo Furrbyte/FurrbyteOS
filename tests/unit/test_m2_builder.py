@@ -270,3 +270,37 @@ def test_render_furinfo_toml_matches_libfur_schema() -> None:
     assert parsed["architecture"] == "x86_64"
     assert parsed["dependencies"] == ["glibc", "bash"]
     assert parsed["build_epoch"] == 1744156800
+
+
+def test_resolve_package_dag_real_catalog_missing_and_cycle(tmp_path: Path) -> None:
+    from furrbyte_build.m2_builder import resolve_package_dag
+
+    repo_root = Path(__file__).resolve().parents[2]
+    res = resolve_package_dag(
+        repo_root / "packages",
+        known_provided={"glibc", "bash", "gcc", "make", "sed"},
+    )
+    assert res["valid"] is True
+    assert set(res["build_order"]) >= {"bzip2", "gzip", "xz", "zlib"}
+
+    # Missing dependency must fail cleanly with explanation
+    res_missing = resolve_package_dag(repo_root / "packages", known_provided=set())
+    assert res_missing["valid"] is False
+    assert any("missing dependency" in e for e in res_missing["errors"])
+
+    # Cycle detection
+    for name, dep in (("alpha", "beta"), ("beta", "alpha")):
+        pdir = tmp_path / "pkgs" / name
+        pdir.mkdir(parents=True)
+        (pdir / "build.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (pdir / "recipe.toml").write_text(
+            f'schema_version = 1\n[package]\nname = "{name}"\nversion = "1.0"\nrelease = 1\narch = "x86_64"\n'
+            f'license = "MIT"\ndescription = "{name}"\n[inputs]\nsources = ["{name}"]\n'
+            f'[dependencies]\nbuild = ["{dep}"]\nruntime = []\n'
+            f'[build]\nscript = "build.sh"\nphases = ["prepare","build","install"]\ncheck_required = false\n'
+            f'[verification]\nexpected_files = ["usr/bin/{name}"]\n',
+            encoding="utf-8",
+        )
+    cyc = resolve_package_dag(tmp_path / "pkgs")
+    assert cyc["valid"] is False
+    assert any("Circular dependency" in e for e in cyc["errors"])

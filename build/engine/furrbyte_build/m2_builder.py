@@ -534,8 +534,12 @@ def verify_staging_tree(staging_dir: Path, recipe: PackageRecipe, rootfs: Path) 
             itr = subprocess.run([*readelf_cmd, "-l", str(bin_path)], env={"LC_ALL": "POSIX"}, capture_output=True, text=True, check=False).stdout
             dyn = subprocess.run([*readelf_cmd, "-d", str(bin_path)], env={"LC_ALL": "POSIX"}, capture_output=True, text=True, check=False).stdout
             rres = analyze_readelf_output(hdr, itr, dyn, workspace_root=str(rootfs.parent))
-            if not rres["valid"]:
-                errors.append(f"ELF metadata failed for {rel}: {'; '.join(rres['errors'])}")
+            is_shared_lib = ".so" in Path(rel).name
+            filtered_rres_errors = [
+                e for e in rres["errors"] if not (is_shared_lib and "PT_INTERP is ''" in e)
+            ]
+            if filtered_rres_errors:
+                errors.append(f"ELF metadata failed for {rel}: {'; '.join(filtered_rres_errors)}")
             lst = subprocess.run(
                 [str(target_ld), "--inhibit-cache", "--library-path", lib_dir, "--list", str(bin_path)],
                 env={"LC_ALL": "POSIX"},
@@ -1122,3 +1126,100 @@ def pack_m2_staging_to_fur(
     payload = json.loads(proc.stdout)
     payload["metadata_toml"] = str(meta_path)
     return payload
+
+
+def resolve_package_dag(
+    packages_dir: Path,
+    targets: list[str] | None = None,
+    *,
+    known_provided: set[str] | None = None,
+) -> dict[str, Any]:
+    """Discover M2 recipes under `packages_dir`, validate build+runtime DAG, and return build order.
+
+    Explains missing dependencies (outside `known_provided`) and detects dependency cycles cleanly.
+    """
+    recipes_by_name: dict[str, PackageRecipe] = {}
+    errors: list[str] = []
+    for rpath in sorted(packages_dir.rglob("recipe.toml")):
+        rec = load_package_recipe(rpath)
+        if rec.name in recipes_by_name:
+            errors.append(f"Duplicate recipe name '{rec.name}' at {rpath}")
+        else:
+            recipes_by_name[rec.name] = rec
+
+    provided = set(known_provided or set())
+    target_set = list(targets) if targets else sorted(recipes_by_name.keys())
+    for t in target_set:
+        if t not in recipes_by_name:
+            errors.append(f"Requested package '{t}' not found under {packages_dir}")
+
+    if errors:
+        return {"valid": False, "build_order": [], "errors": errors, "recipes": sorted(recipes_by_name.keys())}
+
+    # Expand transitive closure from requested targets
+    needed: set[str] = set()
+    stack = list(target_set)
+    missing_deps: list[str] = []
+    while stack:
+        name = stack.pop()
+        if name in needed:
+            continue
+        needed.add(name)
+        rec = recipes_by_name[name]
+        for dep in list(rec.build_deps) + list(rec.runtime_deps):
+            dep_name = re.split(r"[\s<>=!]", dep.strip(), maxsplit=1)[0]
+            if not dep_name or dep_name == name:
+                continue
+            if dep_name in recipes_by_name:
+                if dep_name not in needed:
+                    stack.append(dep_name)
+            elif dep_name not in provided:
+                missing_deps.append(f"Package '{name}' requires missing dependency '{dep_name}'")
+
+    if missing_deps:
+        return {
+            "valid": False,
+            "build_order": [],
+            "errors": sorted(set(missing_deps)),
+            "recipes": sorted(recipes_by_name.keys()),
+        }
+
+    # Kahn topological sort with lexicographical tie-break
+    in_degree: dict[str, int] = {n: 0 for n in needed}
+    dependents: dict[str, list[str]] = {n: [] for n in needed}
+    for name in sorted(needed):
+        rec = recipes_by_name[name]
+        seen_edges: set[str] = set()
+        for dep in list(rec.build_deps) + list(rec.runtime_deps):
+            dep_name = re.split(r"[\s<>=!]", dep.strip(), maxsplit=1)[0]
+            if dep_name in needed and dep_name != name and dep_name not in seen_edges:
+                seen_edges.add(dep_name)
+                in_degree[name] += 1
+                dependents[dep_name].append(name)
+
+    ready = sorted(n for n, deg in in_degree.items() if deg == 0)
+    order: list[str] = []
+    while ready:
+        cur = ready.pop(0)
+        order.append(cur)
+        for child in sorted(dependents[cur]):
+            in_degree[child] -= 1
+            if in_degree[child] == 0:
+                ready.append(child)
+                ready.sort()
+
+    if len(order) != len(needed):
+        cyclic = sorted(n for n, deg in in_degree.items() if deg > 0)
+        return {
+            "valid": False,
+            "build_order": [],
+            "errors": [f"Circular dependency cycle detected among packages: {', '.join(cyclic)}"],
+            "recipes": sorted(recipes_by_name.keys()),
+        }
+
+    return {
+        "valid": True,
+        "build_order": order,
+        "errors": [],
+        "recipes": sorted(recipes_by_name.keys()),
+    }
