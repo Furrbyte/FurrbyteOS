@@ -1,9 +1,17 @@
 # Current Project Status
 
-**Milestone:** `M1 Complete (M1.0–M1.6 + Targeted Test Audit) | M2 Minimal Package Pipeline & Target Rust 1.93.1 Toolchain Ready (Next: Full M2 DAG & M3 furpkg)`  
+**Milestone:** M10 local Developer Alpha verification
+
 **Last Verified:** 2026-12-02 (WSL2 Debian GNU/Linux 13 trixie `6.6.87.2-microsoft-standard-WSL2 x86_64`, `20 vCPU` / `32GB RAM`, Python `3.13.5`, `pytest 8.3.5`, `gpg 2.4.7`, `podman 5.4.2`; Windows 11 Pro `10.0.26300` `AMD64`, Python `3.14.0`, `pytest 9.1.1`)
 
 ---
+
+## Developer Alpha
+
+- The [Live ISO guide](../../iso/README.md) identifies the local release candidate and covers startup in VMware Workstation.
+- VMware Workstation 25.0.0 verified a live password login and stable Plasma desktop with 3D acceleration disabled and no sound card. The image updates PulseAudioQt to 1.8.1 to fix the session crash.
+- The updated ISO passed all 25 QEMU checks, including Live boot, CLI installation onto a disposable LUKS2+Btrfs disk, detached boot, and the installed desktop. The graphical installer opens in Live. A GUI dry run passed on the preceding build. A complete installation through the graphical UI is pending.
+- The ISO includes 309 signed `.fur` archives. The upstream advisory and backport review remains open. See the [milestone journal](autonomous-progress.md) for test reports and remaining release work.
 
 ## 1. Status Legend
 
@@ -15,7 +23,7 @@
 
 ---
 
-## 2. Subsystem & Deliverable Matrix (M1 Verified)
+## 2. Bootstrap & Toolchain Verification History (M1–M2)
 
 | Component / Deliverable | Status | Observed Evidence |
 | --- | --- | --- |
@@ -35,7 +43,6 @@
 | **M1 Targeted Test Audit** (`bootstrap/manifests/test-sources.lock`, `bootstrap/recipes/test-tools/`, `docs/development/m1-test-audit.md`) | **Implemented & Tested (Inspected)** | `libffi 3.5.2` (`2460/0`), `Binutils 2.46.0` (`binutils 346/0`, `gas 2091/0`, `ld 3258/0`, `gprofng 5/1` `tmpdir/gp-gmon`), `GCC 15.2.0` (`g++ 248538/0`, `gcc 211470/33`, `libstdc++ 19099/4`); Stage 3 `glibc`/`systemd`/`attr`/`acl`/`perl`/`tar` audited & retested in final chroot + live QEMU (details in `m1-test-audit.md`) |
 | **Minimal M2 Package Pipeline** (`m2_builder.py`, `packages/core/gzip/`, `build/scripts/build-package.sh`) | **Implemented & Tested (`gzip 1.14` MVP)** | Separated `fetch-package-sources` (`2/2 PASS`), offline `unshare --net` + read-only target rootfs sandbox, `SOURCE_DATE_EPOCH`, normalized `(0:0)` staging, cache key `5343151c...` hit, two clean builds bit-for-bit identical (`31/31`, SHA-256 `d90df66d4cad82777f9248d4c262381bd977180be7373283535a77aae3bea99a`), and verified fail-closed risk checks (`risk-checks.json`). Multi-package DAG & `.fur` emission deferred to late M2 / M3 |
 | **Target Rust `1.93.1` Toolchain & Smoke Verification** (`bootstrap/manifests/rust-sources.lock`, `bootstrap/recipes/rust-toolchain/`, `tests/rust-smoke/`) | **Implemented & Tested (PASS)** | `curl 8.18.0`, `cmake 4.2.3`, and `rustc 1.93.1` + `cargo 1.93.1` built completely offline from pinned `stage0 1.92.0` (`d1546348...` archive, zero host DSO leaks); `tests/rust-smoke/` vendored externally (`Cargo.lock` tracked, `vendor/` external), compiled `--frozen --offline` under `--net`, and executed as `furuser` in live Furrbyte QEMU (`FURRBYTE_RUST_SMOKE_OK os=furrbyte threads=4 sum=10000 crc32=a82763ec`, `rc=0`) |
-| Full M2 recipe catalog / CI artifacts, `furpkg` (`M3`), signed repo (`M4`), MAC/LUKS2 (`M5`), privacy (`M6`), KDE (`M7`), installer (`M8`), Live ISO (`M9`) | **Planned / Not implemented** | Next roadmap milestones starting with M3 `libfur` & `furpkg` in Rust |
 
 ---
 

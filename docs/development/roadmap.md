@@ -4,14 +4,14 @@
 | --- | --- | --- | --- |
 | **M1** | **Bootstrap** | Independent minimal `x86_64` console Linux (cross-toolchain, base systemd rootfs, Linux kernel, GRUB UEFI, QEMU/OVMF login verification + M1 test audit) | **Complete — Implemented & Tested (M1.0–M1.6 + M1 Test Audit)** |
 | **M2** | **Build Infrastructure** | Automated recipe runner, chroot/namespace sandbox, build cache, Rust `1.93.1` target toolchain bootstrap, CI artifact builds | **Minimal Pipeline & Rust `1.93.1` Toolchain Implemented & Tested; Multi-Package DAG & CI Artifact Builders Planned** |
-| **M3** | **`furpkg`** | Native package manager (`furpkg`, `furbuild`, `furverify`), `.fur` format, transactional install/rollback | Design spec drafted — Planned |
-| **M4** | **Repository** | Native signed package repository (`furrepo`, Ed25519 metadata, replay protection) | Design spec drafted — Planned |
-| **M5** | **Security Core** | Kernel hardening (KSPP), MAC policy (SELinux/AppArmor), seccomp/namespaces, LUKS2 key management | Planned — Not implemented |
-| **M6** | **Networking & Privacy** | NetworkManager, hardened DNS, `Everyday` / `Privacy` / `Isolated` profiles | Planned — Not implemented |
-| **M7** | **Desktop** | Upstream KDE Plasma 6, Wayland, Qt 6, SDDM, PipeWire, Furrbyte theme | Planned — Not implemented |
-| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer with profile selection and verification | Planned — Not implemented |
-| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Planned — Not implemented |
-| **M10** | **Alpha** | Integrated, verified first Alpha distribution release | Planned — Not implemented |
+| **M3** | **`furpkg`** | Native package manager, signed `.fur` format, package transactions | CLI and transaction tests pass |
+| **M4** | **Repository** | Native signed package repository (`furrepo`, TUF, Ed25519) | Development repository synchronization and root rotation tested |
+| **M5** | **Security Core** | Kernel hardening, AppArmor, firewall, LUKS2 | Alpha baseline tested |
+| **M6** | **Networking & Privacy** | NetworkManager, DNS, `Everyday` / `Privacy` / `Isolated` profiles | Connectivity and profile enforcement tested |
+| **M7** | **Desktop** | KDE Plasma 6, Wayland, Qt 6, SDDM, PipeWire | QEMU desktop and VMware Live login tested |
+| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer | CLI installation and graphical dry run tested. Graphical installation remains pending. |
+| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Local image verified in QEMU and VMware |
+| **M10** | **Alpha** | Integrated first Developer Alpha release | Local test image available. Advisory and backport review remains open. |
 
 ---
 

@@ -3,10 +3,7 @@
 **Furrbyte Linux** is an independent, source-based `x86_64` Linux distribution built from upstream sources using a controlled Linux From Scratch (LFS 13.0-systemd aligned) bootstrap methodology.
 
 > [!IMPORTANT]
-> **Verified Project Status (M1 Complete + Test Audit | M2 Minimal Pipeline & Rust `1.93.1` Toolchain Ready):**
-> Furrbyte Linux has completed **Milestone M1 (Bootstrap, M1.0–M1.6)**, full targeted **M1 upstream test auditing** ([`m1-test-audit.md`](docs/development/m1-test-audit.md)), a **minimal isolated M2 package pipeline** (`furrbyte_build` + `packages/core/gzip/` verified offline, cached, and bit-for-bit reproducible), and an offline target **Rust `1.93.1` toolchain** (`stage0 1.92.0`, vendored `tests/rust-smoke/` compiled `--frozen --offline` and verified in live Furrbyte QEMU).
->
-> **Do not treat M1/M2 artifacts as a daily-driver or OPSEC workstation.** M1 is a minimal UEFI serial/console Linux system only. Full M2 package DAG scaling, native `furpkg` (`M3`), signed repository (`M4`), kernel hardening/MAC/LUKS2 (`M5`), networking/privacy profiles (`M6`), KDE Plasma 6 (`M7`), installer (`M8`), and Live ISO (`M9`) remain **planned / not implemented yet**.
+> **Developer Alpha is available as a local VM test image.** It boots KDE Plasma 6 Wayland and supports encrypted installation through the CLI. The latest image fixes a Plasma login crash reproduced in VMware Workstation 25.0.0. See the [Live ISO guide](iso/README.md) for the image name, checksum, and boot instructions. The [project status](docs/development/current-status.md) tracks verification and open release work.
 
 ---
 
@@ -19,7 +16,7 @@
 | Target Rust Toolchain *(M2 -> M3)* | `rustc 1.93.1` + `cargo 1.93.1` (offline bootstrap from `stage0 1.92.0`, [ADR-0007](docs/architecture/design-decisions/ADR-0007-implementation-stack-and-rust-for-furpkg.md) core stack Accepted) |
 | Boot Infrastructure | UEFI + GPT + GRUB `2.14` (`x86_64-efi`) |
 | Package Management *(M3+)* | Native `furpkg` ecosystem (`.fur` Zstandard-compressed packages, Ed25519 signed repositories) |
-| Security & Storage *(M5/M8)* | LUKS2 + Btrfs target layout, MAC (SELinux/AppArmor TBD), sandboxing, verified updates |
+| Security & Storage *(M5/M8)* | LUKS2 + Btrfs target layout, AppArmor, nftables, signed TUF repository |
 | Desktop *(M7)* | KDE Plasma 6 + Wayland + Qt 6 + SDDM |
 
 ---
@@ -34,12 +31,12 @@
 | [`tests/`](tests/README.md) | Unit, CLI integration, QEMU/OVMF+KVM boot & audit runners (`verify_qemu_boot.py`, `run_qemu_audit.py`), and vendored `tests/rust-smoke/` | **Implemented & Tested (M1 + M2 Smoke)**; security suites planned |
 | [`system/`](system/README.md) | Deterministic M1 kernel config fragment (`system/kernel/m1-x86_64.config`); full policies later | **Partially implemented (M1)** |
 | [`packages/`](packages/README.md) | Declarative package recipes (`recipe.toml` + `build.sh`); `packages/core/gzip/` verified in M2 MVP | **Partially implemented (`gzip` MVP Tested)**; full package catalog planned |
-| [`package-manager/`](package-manager/README.md) | `furpkg`, `furbuild`, `furrepo`, `furverify`, `libfur` | Planned (M3/M4) |
-| [`security/`](security/README.md) | Kernel hardening, MAC policies, sandboxing, encryption, firewall, profiles | Planned (M5) |
-| [`privacy/`](privacy/README.md) | Network, DNS, application isolation, Everyday/Privacy/Isolated profiles | Planned (M6) |
-| [`desktop/`](desktop/README.md) | KDE Plasma 6 integration, themes, branding, default apps/settings | Planned (M7) |
-| [`installer/`](installer/README.md) | UEFI/GPT/LUKS2/Btrfs installer backend and frontend | Planned (M8) |
-| [`iso/`](iso/README.md) | Live ISO profiles, boot configs, assembly scripts | Planned (M9) |
+| [`package-manager/`](package-manager/README.md) | `furpkg`, `furrepo`, `libfur`, and the Qt software center | Package installation and TUF synchronization tested (M3/M4) |
+| [`security/`](security/README.md) | Kernel hardening, AppArmor, encryption, firewall, profiles | Alpha baseline tested (M5) |
+| [`privacy/`](privacy/README.md) | Network, DNS, Everyday/Privacy/Isolated profiles | Alpha networking and profiles tested (M6) |
+| [`desktop/`](desktop/README.md) | KDE Plasma 6, Wayland, SDDM, and desktop applications | Alpha desktop tested in QEMU and VMware (M7) |
+| [`installer/`](installer/README.md) | UEFI/GPT/LUKS2/Btrfs installer backend and frontend | CLI installation and graphical dry run tested (M8) |
+| [`iso/`](iso/README.md) | Live ISO assembly and VM boot instructions | Local Developer Alpha image tested (M9/M10) |
 | [`infrastructure/`](infrastructure/README.md) | CI, signing workflows, repository server, release engineering | Planned (M2/M4/M10) |
 | [`branding/`](branding/README.md) | Logo, mascot, icons, wallpapers, brand guidelines | Planned (M7+) |
 | `.github/` | CI workflows (`pytest`, `manifest-check`, shell syntax & LF checks), PR/issue templates | **Implemented** |
