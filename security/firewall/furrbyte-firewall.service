@@ -1,0 +1,13 @@
+[Unit]
+Description=Furrbyte Linux nftables Firewall (Active Profile)
+Wants=network-pre.target
+Before=network-pre.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'P="$(cat /etc/furrbyte/active-profile 2>/dev/null || echo everyday)"; exec /usr/bin/furrbyte-profile apply "$P"'
+
+[Install]
+WantedBy=multi-user.target

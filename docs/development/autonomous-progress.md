@@ -3,8 +3,8 @@
 **Repository:** `https://github.com/Furrbyte/FurrbyteOS`  
 **Starting Checkpoint:** `698b5b6` (`origin/main`)  
 **Last Updated:** 2026-12-02  
-**Primary Local Builder:** WSL2 Debian 13 `furrbyte-builder` (`furbuild`, `20 vCPU`, `32 GiB RAM`, `/home/furbuild/furrbyte-workspace`, `79 GiB` free)  
-**Secondary Remote Builder:** `root@2.27.106.95` (`theresa-x9htjs`, Debian 13 `6.12.43+deb13-amd64`, `32 vCPU`, `62 GiB RAM`, `/dev/sda1` XFS already expanded to `600 GiB` / `334 GiB` free, `/dev/kvm` available; user files under `/root/` untouched)
+**Primary Local Builder:** WSL2 Debian 13 `furrbyte-builder` (`furbuild`, `20 vCPU`, `32 GiB RAM`, `/home/furbuild/furrbyte-workspace`) — **all OS/package builds run locally on PC**  
+**Live Signed TUF Dev Repo Mirror (VPS):** `http://2.27.106.95:8080` (`furrbyte-dev-repo.service`, read-only `/srv/furrbyte/repo/`, zero private keys on VPS; all signing strictly local)
 
 ---
 
@@ -30,10 +30,10 @@
 | **M3.2** | Transactional Upgrades & Fault-Injection Crash Recovery | **PASS** | M3.1 | Upgrade planner, multi-point fault injection + `recover`, concurrent lock test, 2-version package upgrade | `3d2a01f`, verified in `libfur` + QEMU (`M32_UPGRADE_CONFIG_RECOVER_OK=1`) |
 | **M3.3** | Base System Assembled from Verified `.fur` Packages | **PASS** | M3.2, M2-EXT | 64 signed `.fur` packages installed into fresh rootfs (`furrbyte-m33-x86_64.img`, SHA-256 `975dff3a...`), booted 10/10 in QEMU with live `furpkg` & TUF HTTP ops | `build/scripts/assemble-packaged-rootfs.py`, `qemu-m33-boot.json` (`10/10`), `qemu-m33-live-pkg.json` (`BASE_PACKAGE_COUNT=64`, `M33_LIVE_PACKAGED_OS_VERIFIED=1`) |
 | **M4** | Local Signed TUF Repository (`furrepo` + client) | **PASS** | M3.2 | Ed25519 TUF (`root`/`targets`/`snapshot`/`timestamp`), dev keys outside Git, client fetch/install/upgrade + negative & key-rotation tests | `27ae2c7`, `ADR-0009`, `libfur` `9/9` Rust tests (6 TUF attacks + root rotation), `furpkg` (`f4eeab02...`), `furrepo` (`ce2c7dc1...`), loopback HTTP E2E & live QEMU `qemu-m4-tuf.json` PASS |
-| **M5** | Security Core (MAC AppArmor, Firewall, Service Hardening, LUKS2 kernel) | **RUNNING** | M3.3, M4 | AppArmor policies verified blocking forbidden actions while normal services & `furpkg` pass | Linux `6.18.10-furrbyte-alpha` kernel build active (`alpha-x86_64.config`, `ADR-0010`); pinning `nftables`, `apparmor`, `cryptsetup`, `btrfs-progs` next |
-| **M6** | Networking (NetworkManager, DNS, CA certs, NTP) & Privacy Profiles | **TODO** | M5 | DHCP/DNS/HTTPS + verified `Everyday`, `Privacy`, `Isolated` profiles | — |
-| **M7** | KDE Plasma 6 Wayland, Core Apps, Browser & Kirigami `furpkg` GUI | **TODO** | M6 | SDDM -> Plasma Wayland as `furuser`, apps, browser, Furrbyte branding, Kirigami `furpkg` GUI over `libfur` | — |
-| **M8** | Rust Installer Backend + Qt/QML UI + LUKS2/Btrfs | **TODO** | M7 | Install to explicit virtual disk (verified serial/size), detach media, LUKS2 unlock, KDE + `furpkg` | — |
+| **M5** | Security Core (MAC AppArmor, Firewall, Service Hardening, LUKS2 kernel) | **PASS** | M3.3, M4 | Linux `6.18.10-furrbyte-alpha`, AppArmor 4.0.3 enforced (`2` profiles incl. live `systemd-timesyncd` + root deny probe), KSPP sysctls, `nftables 1.1.1`, `cryptsetup 2.7.5` + `btrfs-progs 6.13` LUKS2+Btrfs subvols, `0` failed units | `ADR-0010`, `alpha-x86_64.config`, `alpha-sources.lock`, `qemu-m56-boot.json` (`10/10`), `qemu-m56-verify.json` (`M5_SECURITY_CORE_VERIFIED=1`, `M5_LUKS2_BTRFS_VERIFIED=1`) |
+| **M6** | Networking (NetworkManager, DNS, CA certs, NTP) & Privacy Profiles | **PASS** | M5 | `NetworkManager 1.52.0`, `curl 8.12.1`, Mozilla CA bundle, `systemd-timesyncd`, live VPS TUF sync (`http://2.27.106.95:8080`), link toggle reconnect, `Everyday`/`Privacy`/`Isolated` nftables enforcement | `privacy/profiles/furrbyte-profile`, `security/firewall/furrbyte-*.nft`, `qemu-m56-verify.json` (`M6_HTTPS_TLS_VERIFIED=1`, `M6_VPS_TUF_SYNC_OK=1`, `M6_ISOLATED_BLOCKED_EXTERNAL_OK=1`, `M6_PRIVACY_DNS53_BLOCKED_OK=1`, `M6_NETWORKING_AND_PROFILES_VERIFIED=1`) |
+| **M7** | KDE Plasma 6 Wayland, Core Apps, Browser & Kirigami `furpkg` GUI | **RUNNING** | M6 | SDDM -> Plasma Wayland as `furuser`, apps, browser, Furrbyte branding, Kirigami `furpkg` GUI over `libfur` | 164 upstream sources pinned locally (`sources-m7/`, `sources-m7-kde/`); local PC Phase 7.1–7.3 build active (`Wayland`/`PipeWire`/`PAM`/`Polkit`/`LLVM 19.1.7`/`Mesa 25.0.0`/`Xwayland`/`Qt 6.10.3`); `package-manager/gui/` implemented |
+| **M8** | Rust Installer Backend + Qt/QML UI + LUKS2/Btrfs | **RUNNING** | M7 | Install to explicit virtual disk (verified serial/size), detach media, LUKS2 unlock, KDE + `furpkg` | `ADR-0011`, `installer/` Rust backend compiled & unit-tested offline (`2/2`, `166351d4...`), unified initramfs (`build-initramfs.sh`) & Qt/QML UI (`installer/ui/`) staged; full QEMU disk install pending M7 |
 | **M9** | UEFI Live ISO & Recovery Scenario | **TODO** | M8 | Bootable Live ISO -> live KDE -> M8 install -> installed boot; clean identity & zero dev secrets | — |
 | **M10** | First Developer Alpha End-to-End Verification | **TODO** | M9 | Full 9-step QEMU cycle + SBOM + upstream security audit + reproducibility measurements | — |
 
@@ -41,20 +41,21 @@
 
 ## Active Long-Running Processes
 
-- Building Linux `6.18.10-furrbyte-alpha` kernel (`system/kernel/alpha-x86_64.config`) inside isolated Furrbyte chroot on WSL2.
+- **Local PC (`furrbyte-builder` WSL2):** Building M7 Phase 7.1–7.3 native `.fur` packages (`Wayland`, `libdrm`, `PipeWire`, `WirePlumber`, `PAM`, `Polkit`, `X11/XCB`, `LLVM 19.1.7`, `Mesa 25.0.0`, `Xwayland`, `Qt 6.10.3`) inside isolated `$WS/work/rootfs-m7-builder`.
 
 ---
 
 ## Blockers & Verified Hypotheses
 
-- **2026-12-02 — Remote VPS `2.27.106.95` disk expansion check:** Verified via `lsblk -b` (`sda` = `644,245,094,400` B, `sda1` = `644,244,028,928` B) and `xfs_info /` (`157,286,139` × `4096` B = `600 GiB`, `334 GiB` available). Partition and XFS filesystem are already fully expanded; no resize action required.
+- **2026-12-02 — Remote VPS `2.27.106.95` role:** Disk already expanded (`600 GiB`, `334 GiB` free). Per user direction, all builds run strictly locally on PC; VPS hosts ONLY the read-only signed TUF repository mirror (`http://2.27.106.95:8080`, `furrbyte-dev-repo.service`, zero private keys on VPS).
 - **2026-12-02 — M3.3 Stage 3 Ownership Audit:** Across 68 Stage 3 manifests (`19,206` paths), only 3 generated caches overlapped (`etc/ld.so.cache`, `var/cache/ldconfig/aux-cache`, `usr/share/info/dir`); 14 setuid/setgid binaries belong strictly to `dbus`, `shadow`, and `util-linux`. `24,645` unchanged Stage 0–2 seed files were explicitly bucketed into 6 `furrbyte-seed-*` packages rather than guessed by mtime.
+- **2026-12-02 — M5 AppArmor & `systemd`:** Because M1 `systemd` was built before `libapparmor` (`-APPARMOR`), `ConditionSecurity=apparmor` skipped `furrbyte-apparmor.service`; switched to `ConditionPathExists=/sys/kernel/security/apparmor` and added `signal,` rule for AppArmor ABI 4.0 so `systemd-timesyncd` stops cleanly on `SIGTERM`.
 
 ---
 
 ## NEXT_ACTION
 
-1. **Commit M2-EXT + M3.3** to `origin/main` after rebuilding/re-testing `furpkg` (`ArchiveLimits` update).
-2. **M5 (Security Core):** Complete Linux `6.18.10-furrbyte-alpha` kernel `.fur` package, pin & build `libmnl`/`libnftnl`/`nftables`, `apparmor` userspace + enforced AppArmor profiles, `cryptsetup`/`btrfs-progs` + `99-furrbyte-hardening.conf` + systemd service hardening, and verify in QEMU (AppArmor MAC deny/allow test, sysctls, nftables firewall, LUKS2 loopback format/open, 0 failed systemd units).
-3. **M6 (Networking & Privacy Profiles):** Pin & build `ca-certificates`, `curl`, and networking stack (`systemd-networkd`/`systemd-resolved`/`systemd-timesyncd` + `NetworkManager`), verify QEMU DHCP/DNS/HTTPS/reconnect/offline + `furrbyte-profile apply everyday|privacy|isolated`.
-4. **M7–M10:** Leverage `root@2.27.106.95` (`/srv/furrbyte/`, 32 vCPU / 62 GiB RAM / 334 GiB free) for heavy KDE Plasma 6 / Qt 6 / Mesa builds and TUF dev repo hosting, then build M8 installer, M9 Live ISO, and run M10 full 9-step Developer Alpha QEMU E2E verification.
+1. **Publish M5+M6 `.fur` packages** locally via `furrepo` and mirror signed public repo to `http://2.27.106.95:8080`.
+2. **Commit & push M5 + M6** (`Security Core` + `Networking & Privacy Profiles` + `libfur` ArchiveLimits) to `origin/main`.
+3. **Complete M7 locally:** Finish Phase 7.1–7.3 (`LLVM`/`Mesa`/`Qt 6.10.3`), build Phase 7.4 (`KDE Frameworks 6.32.0`, `Plasma 6.8.4`, `SDDM 0.21.0`, `Konsole`, `Dolphin`, `Kate`, browser, Furrbyte branding, `furrbyte-pkg-gui`), assemble graphical image, and verify SDDM -> Plasma Wayland as `furuser` in QEMU with screenshots.
+4. **Execute M8 (LUKS2+Btrfs QEMU virtual disk install) -> M9 (UEFI Live ISO) -> M10 (Full 9-step Developer Alpha E2E verification + SBOM + advisories + reproducibility report).**

@@ -243,8 +243,8 @@ pub struct ArchiveLimits {
 impl Default for ArchiveLimits {
     fn default() -> Self {
         Self {
-            max_metadata_bytes: 4 * 1024 * 1024,
-            max_entries: 100_000,
+            max_metadata_bytes: 32 * 1024 * 1024,
+            max_entries: 200_000,
             max_file_bytes: 2 * 1024 * 1024 * 1024,
             max_total_bytes: 4 * 1024 * 1024 * 1024,
             allow_privileged_bits: false,

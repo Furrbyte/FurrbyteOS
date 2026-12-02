@@ -1,0 +1,25 @@
+# Furrbyte Linux M5 AppArmor Enforcement Profile: /usr/bin/furrbyte-confined-probe
+# Used to prove real kernel AppArmor MAC enforcement on Furrbyte Linux:
+# - Allows normal execution, shared libraries, and reading /etc/os-release
+# - Explicitly DENIES reading /etc/shadow and writing outside /tmp/furrbyte-probe-*
+
+abi <abi/4.0>,
+
+/usr/bin/furrbyte-confined-probe {
+  signal,
+  /usr/bin/furrbyte-confined-probe mr,
+  /usr/bin/sh ix,
+  /usr/bin/bash ix,
+  /usr/bin/cat ix,
+  /usr/lib/** mr,
+  /lib/** mr,
+  /lib64/** mr,
+  /etc/ld.so.cache r,
+  /etc/os-release r,
+  /dev/null rw,
+  /dev/tty rw,
+  /proc/self/** r,
+  /tmp/furrbyte-probe-* rw,
+  deny /etc/shadow r,
+  deny /root/** rw,
+}

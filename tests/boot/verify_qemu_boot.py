@@ -301,7 +301,7 @@ def run_qemu_verification(
             session.send_line("furrbyte-root")
             session.read_until("# ", timeout=20.0)
             rc_isr, out_isr = session.run_cmd("systemctl is-system-running || true")
-            session.send_line("systemctl poweroff")
+            session.send_line("systemctl poweroff; exit")
 
             deadline = time.monotonic() + 45.0
             while proc.poll() is None and time.monotonic() < deadline:

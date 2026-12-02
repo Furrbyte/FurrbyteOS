@@ -1,0 +1,14 @@
+[Unit]
+Description=Furrbyte Linux AppArmor Profile Loader
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service sys-kernel-security.mount
+Before=sysinit.target network-pre.target
+ConditionPathExists=/sys/kernel/security/apparmor
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for p in /etc/apparmor.d/*; do [ -f "$p" ] && /usr/sbin/apparmor_parser -r -W "$p"; done'
+
+[Install]
+WantedBy=sysinit.target

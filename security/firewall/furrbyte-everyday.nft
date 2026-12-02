@@ -1,0 +1,24 @@
+#!/usr/sbin/nft -f
+# Furrbyte Linux M5/M6 Firewall Profile: Everyday
+# Default-deny inbound; loopback + established/related allowed; standard outbound allowed.
+
+flush ruleset
+
+table inet furrbyte_filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+        ip protocol icmp icmp type { echo-reply, destination-unreachable, time-exceeded } accept
+        ip6 nexthdr ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, destination-unreachable, packet-too-big, time-exceeded } accept
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+    }
+}

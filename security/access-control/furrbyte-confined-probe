@@ -1,0 +1,24 @@
+#!/bin/sh
+# Furrbyte Linux M5 AppArmor MAC confinement verification probe.
+# Under /etc/apparmor.d/usr.bin.furrbyte-confined-probe:
+#   mode=allow -> reads /etc/os-release (MUST succeed)
+#   mode=deny  -> attempts to read /etc/shadow (MUST fail with EACCES even as root!)
+set -eu
+case "${1:-}" in
+  allow)
+    cat /etc/os-release >/dev/null
+    echo "PROBE_ALLOW_OK=1"
+    ;;
+  deny)
+    if cat /etc/shadow >/dev/null 2>&1; then
+      echo "PROBE_DENY_BREACHED=1" >&2
+      exit 1
+    else
+      echo "PROBE_DENY_BLOCKED_OK=1"
+    fi
+    ;;
+  *)
+    echo "Usage: furrbyte-confined-probe <allow|deny>" >&2
+    exit 2
+    ;;
+esac

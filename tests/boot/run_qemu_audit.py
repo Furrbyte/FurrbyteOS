@@ -54,6 +54,7 @@ def run_disposable_qemu_commands(
     memory_mib: int = 4096,
     smp: int = 8,
     cmd_timeout: float = 180.0,
+    enable_network: bool = False,
 ) -> dict[str, Any]:
     """Boot disposable CoW overlay + attached ext4 /dev/vdb and run audit commands inside live Furrbyte."""
     import pty
@@ -107,6 +108,7 @@ def run_disposable_qemu_commands(
             f"if=virtio,format={disk_format},file={vm_disk}",
             "-drive",
             f"if=virtio,format=raw,file={data_disk}",
+            *(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"] if enable_network else []),
             "-nographic",
             "-serial",
             "stdio",
@@ -156,7 +158,7 @@ def run_disposable_qemu_commands(
                 session.read_until("# ", timeout=20.0)
 
             session.run_cmd("umount /mnt/audit || true")
-            session.send_line("systemctl poweroff")
+            session.send_line("systemctl poweroff; exit")
             deadline = time.monotonic() + 45.0
             while proc.poll() is None and time.monotonic() < deadline:
                 session._pump(0.2)
@@ -196,6 +198,7 @@ def main() -> int:
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=180.0)
+    parser.add_argument("--network", action="store_true", help="Attach QEMU user-mode virtio-net NIC.")
     args = parser.parse_args()
 
     img = args.image or (args.workspace.resolve() / "artifacts" / "m1.5" / "furrbyte-m1-x86_64.img")
@@ -215,6 +218,7 @@ def main() -> int:
         report_path=args.report,
         login_user=args.user,
         cmd_timeout=args.timeout,
+        enable_network=args.network,
     )
     print(f"QEMU Audit ({args.user}): {'PASS' if report['passed'] else 'FAIL'} -> {args.report}")
     for r in report["results"]:

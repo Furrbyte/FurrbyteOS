@@ -19,12 +19,8 @@ This register captures architectural and engineering decisions intentionally lef
 
 ## Q3: Primary Mandatory Access Control (MAC) Mechanism
 
-- **Target Decision Milestone:** M5 — Security Core
-- **Context:** Fixed architecture requires MAC without maintaining two conflicting policy frameworks simultaneously.
-- **Options:**
-  1. **AppArmor:** Path-based profiles, lower initial policy authoring complexity for desktop/sandboxed apps.
-  2. **SELinux:** Label-based multi-category security (MCS), finer-grained confinement of system daemons and systemd services, steeper policy maintenance cost.
-- **Requirement:** Evaluate real KDE Plasma 6 + Wayland + sandboxed application policy scenarios before finalizing.
+- **Status:** **Resolved by [ADR-0010](design-decisions/ADR-0010-apparmor-mac-and-security-core.md)** (M5 — **AppArmor** adopted together with Yama, Landlock, KSPP sysctl, and `nftables` default-deny firewall; UEFI Secure Boot / TPM2 remain explicitly open beyond Developer Alpha)
+- **Context:** Fixed architecture requires MAC without maintaining two conflicting policy frameworks simultaneously. AppArmor operates path-based cleanly across ext4, Btrfs, OverlayFS, and SquashFS without requiring full filesystem xattr relabeling.
 
 ## Q4: Implementation Language for `furpkg` / `furbuild` / `furverify`
 

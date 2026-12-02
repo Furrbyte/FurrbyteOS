@@ -1,0 +1,21 @@
+#!/usr/sbin/nft -f
+# Furrbyte Linux M6 Firewall Profile: Isolated (Strict Offline / Loopback-Only)
+# Default-deny BOTH inbound and outbound traffic except loopback (lo).
+
+flush ruleset
+
+table inet furrbyte_filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iifname "lo" accept
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority 0; policy drop;
+        oifname "lo" accept
+    }
+}

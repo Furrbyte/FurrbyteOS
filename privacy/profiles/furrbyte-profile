@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Furrbyte Linux M6 Privacy & Firewall Profile Manager (Everyday | Privacy | Isolated)
+set -euo pipefail
+
+PROFILE_DIR="/etc/furrbyte/profiles"
+STATE_FILE="/etc/furrbyte/active-profile"
+
+usage() {
+  echo "Usage: furrbyte-profile <status|apply <everyday|privacy|isolated>>" >&2
+  exit 2
+}
+
+if [ "$#" -lt 1 ]; then
+  usage
+fi
+
+CMD="$1"
+case "$CMD" in
+  status)
+    ACTIVE="none"
+    if [ -f "$STATE_FILE" ]; then
+      ACTIVE="$(cat "$STATE_FILE")"
+    fi
+    echo "active_profile=${ACTIVE}"
+    if command -v nft >/dev/null 2>&1; then
+      nft list table inet furrbyte_filter 2>/dev/null || echo "nft_table=inactive"
+    else
+      echo "nft_binary=missing"
+    fi
+    ;;
+  apply)
+    if [ "$#" -ne 2 ]; then
+      usage
+    fi
+    PROFILE="$2"
+    case "$PROFILE" in
+      everyday|privacy|isolated) ;;
+      *)
+        echo "ERROR: Unknown profile '${PROFILE}' (expected everyday, privacy, or isolated)" >&2
+        exit 2
+        ;;
+    esac
+    NFT_FILE="${PROFILE_DIR}/furrbyte-${PROFILE}.nft"
+    if [ ! -f "$NFT_FILE" ]; then
+      echo "ERROR: Profile ruleset not found: ${NFT_FILE}" >&2
+      exit 1
+    fi
+    nft -f "$NFT_FILE"
+    mkdir -p /etc/furrbyte
+    printf '%s\n' "$PROFILE" > "$STATE_FILE"
+    echo "APPLIED_PROFILE=${PROFILE}"
+    ;;
+  *)
+    usage
+    ;;
+esac

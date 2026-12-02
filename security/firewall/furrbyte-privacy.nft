@@ -1,0 +1,28 @@
+#!/usr/sbin/nft -f
+# Furrbyte Linux M6 Firewall Profile: Privacy
+# Default-deny inbound; blocks plaintext external UDP/TCP 53 DNS leaks, mDNS (5353),
+# LLMNR (5355), and SSDP (1900) while permitting loopback, DHCP, NTP, HTTP/HTTPS, and DoT (853).
+
+flush ruleset
+
+table inet furrbyte_filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+        ip6 nexthdr ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+        oifname "lo" accept
+        # Block plaintext DNS leaks to non-loopback destinations & local discovery broadcasts
+        udp dport { 53, 1900, 5353, 5355 } reject with icmpx type admin-prohibited
+        tcp dport { 53, 5353, 5355 } reject with tcp reset
+    }
+}

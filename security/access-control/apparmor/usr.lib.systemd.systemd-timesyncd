@@ -1,0 +1,44 @@
+# Furrbyte Linux M5 AppArmor Enforcement Profile: /usr/lib/systemd/systemd-timesyncd
+# Confines time synchronization daemon strictly to network UDP/123 + clock/state paths.
+
+abi <abi/4.0>,
+
+/usr/lib/systemd/systemd-timesyncd {
+  capability sys_time,
+  capability setuid,
+  capability setgid,
+  capability setpcap,
+  capability chown,
+  capability dac_override,
+  capability net_bind_service,
+
+  signal,
+
+  network inet dgram,
+  network inet6 dgram,
+  network unix dgram,
+  network unix stream,
+  network netlink raw,
+
+  /usr/lib/systemd/systemd-timesyncd mr,
+  /usr/lib/** mr,
+  /lib/** mr,
+  /lib64/** mr,
+  /etc/ld.so.cache r,
+  /etc/systemd/timesyncd.conf r,
+  /etc/systemd/timesyncd.conf.d/** r,
+  /etc/nsswitch.conf r,
+  /etc/hosts r,
+  /etc/resolv.conf r,
+  /etc/passwd r,
+  /etc/group r,
+  /run/systemd/** rw,
+  /var/lib/systemd/timesync/** rwk,
+  /proc/** r,
+  /sys/** r,
+  /dev/null rw,
+  /dev/urandom r,
+  deny /etc/shadow r,
+  deny /home/** rwx,
+  deny /root/** rwx,
+}

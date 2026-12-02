@@ -1,0 +1,197 @@
+# Furrbyte Linux Developer Alpha (M5–M9) Pinned Upstream Sources Lockfile
+# Every entry is fetched over HTTPS and verified by exact SHA-256 before build.
+
+schema_version = 1
+channel = "developer-alpha"
+
+[[sources]]
+name = "libmnl"
+version = "1.0.5"
+stage = "m5-security"
+filename = "libmnl-1.0.5.tar.bz2"
+url = "https://www.netfilter.org/projects/libmnl/files/libmnl-1.0.5.tar.bz2"
+sha256 = "274b9b919ef3152bfb3da3a13c950dd60d6e2bcd54230ffeca298d03b40d0525"
+
+[[sources]]
+name = "libnftnl"
+version = "1.2.8"
+stage = "m5-security"
+filename = "libnftnl-1.2.8.tar.xz"
+url = "https://www.netfilter.org/projects/libnftnl/files/libnftnl-1.2.8.tar.xz"
+sha256 = "37fea5d6b5c9b08de7920d298de3cdc942e7ae64b1a3e8b880b2d390ae67ad95"
+
+[[sources]]
+name = "nftables"
+version = "1.1.1"
+stage = "m5-security"
+filename = "nftables-1.1.1.tar.xz"
+url = "https://www.netfilter.org/projects/nftables/files/nftables-1.1.1.tar.xz"
+sha256 = "6358830f3a64f31e39b0ad421d7dadcd240b72343ded48d8ef13b8faf204865a"
+
+[[sources]]
+name = "autoconf-archive"
+version = "2024.10.16"
+stage = "m5-security"
+filename = "autoconf-archive-2024.10.16.tar.xz"
+url = "https://ftp.gnu.org/gnu/autoconf-archive/autoconf-archive-2024.10.16.tar.xz"
+sha256 = "7bcd5d001916f3a50ed7436f4f700e3d2b1bade3ed803219c592d62502a57363"
+
+[[sources]]
+name = "apparmor"
+version = "4.0.3"
+stage = "m5-security"
+filename = "apparmor-v4.0.3.tar.gz"
+url = "https://gitlab.com/apparmor/apparmor/-/archive/v4.0.3/apparmor-v4.0.3.tar.gz"
+sha256 = "87a77896e82047a5794725c5e0c06c6dad91a9988a163f771199719c5a95ae1c"
+
+[[sources]]
+name = "cmake"
+version = "3.31.6"
+stage = "m5-security"
+filename = "cmake-3.31.6.tar.gz"
+url = "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6.tar.gz"
+sha256 = "653427f0f5014750aafff22727fb2aa60c6c732ca91808cfb78ce22ddd9e55f0"
+
+[[sources]]
+name = "popt"
+version = "1.19"
+stage = "m5-security"
+filename = "popt-1.19.tar.gz"
+url = "https://ftp.osuosl.org/pub/rpm/popt/releases/popt-1.x/popt-1.19.tar.gz"
+sha256 = "c25a4838fc8e4c1c8aacb8bd620edb3084a3d63bf8987fdad3ca2758c63240f9"
+
+[[sources]]
+name = "json-c"
+version = "0.18"
+stage = "m5-security"
+filename = "json-c-0.18.tar.gz"
+url = "https://s3.amazonaws.com/json-c_releases/releases/json-c-0.18.tar.gz"
+sha256 = "876ab046479166b869afc6896d288183bbc0e5843f141200c677b3e8dfb11724"
+
+[[sources]]
+name = "lzo"
+version = "2.10"
+stage = "m5-security"
+filename = "lzo-2.10.tar.gz"
+url = "https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz"
+sha256 = "c0f892943208266f9b6543b3ae308fab6284c5c90e627931446fb49b4221a072"
+
+[[sources]]
+name = "lvm2"
+version = "2.03.30"
+stage = "m5-security"
+filename = "LVM2.2.03.30.tgz"
+url = "https://sourceware.org/ftp/lvm2/LVM2.2.03.30.tgz"
+sha256 = "ad76abecb8dc887733e06c449cb9add04a3506f9f0780c128817a6e1a17cec05"
+
+[[sources]]
+name = "cryptsetup"
+version = "2.7.5"
+stage = "m5-security"
+filename = "cryptsetup-2.7.5.tar.xz"
+url = "https://www.kernel.org/pub/linux/utils/cryptsetup/v2.7/cryptsetup-2.7.5.tar.xz"
+sha256 = "d2be4395b8f503b0ebf4b2d81db90c35a97050a358ee21fe62a0dfb66e5d5522"
+
+[[sources]]
+name = "btrfs-progs"
+version = "6.13"
+stage = "m5-security"
+filename = "btrfs-progs-v6.13.tar.xz"
+url = "https://www.kernel.org/pub/linux/kernel/people/kdave/btrfs-progs/btrfs-progs-v6.13.tar.xz"
+sha256 = "65b3f21117a594f80013b432620eecc6a7e2b0c05eab97136ff506c74d73ee9a"
+
+[[sources]]
+name = "cacert"
+version = "2025-02-25"
+stage = "m6-networking"
+filename = "cacert-2025-02-25.pem"
+url = "https://curl.se/ca/cacert-2025-02-25.pem"
+sha256 = "50a6277ec69113f00c5fd45f09e8b97a4b3e32daa35d3a95ab30137a55386cef"
+
+[[sources]]
+name = "curl"
+version = "8.12.1"
+stage = "m6-networking"
+filename = "curl-8.12.1.tar.xz"
+url = "https://curl.se/download/curl-8.12.1.tar.xz"
+sha256 = "0341f1ed97a26c811abaebd37d62b833956792b7607ea3f15d001613c76de202"
+
+[[sources]]
+name = "pcre2"
+version = "10.45"
+stage = "m6-networking"
+filename = "pcre2-10.45.tar.bz2"
+url = "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.45/pcre2-10.45.tar.bz2"
+sha256 = "21547f3516120c75597e5b30a992e27a592a31950b5140e7b8bfde3f192033c4"
+
+[[sources]]
+name = "glib"
+version = "2.84.0"
+stage = "m6-networking"
+filename = "glib-2.84.0.tar.xz"
+url = "https://download.gnome.org/sources/glib/2.84/glib-2.84.0.tar.xz"
+sha256 = "f8823600cb85425e2815cfad82ea20fdaa538482ab74e7293d58b3f64a5aff6a"
+
+[[sources]]
+name = "libndp"
+version = "1.9"
+stage = "m6-networking"
+filename = "libndp-1.9.tar.gz"
+url = "https://github.com/jpirko/libndp/archive/refs/tags/v1.9.tar.gz"
+sha256 = "e564f5914a6b1b799c3afa64c258824a801c1b79a29e2fe6525b682249c65261"
+
+[[sources]]
+name = "libxml2"
+version = "2.13.6"
+stage = "m6-networking"
+filename = "libxml2-2.13.6.tar.xz"
+url = "https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.6.tar.xz"
+sha256 = "f453480307524968f7a04ec65e64f2a83a825973bcd260a2e7691be82ae70c96"
+
+[[sources]]
+name = "libxslt"
+version = "1.1.42"
+stage = "m6-networking"
+filename = "libxslt-1.1.42.tar.xz"
+url = "https://download.gnome.org/sources/libxslt/1.1/libxslt-1.1.42.tar.xz"
+sha256 = "85ca62cac0d41fc77d3f6033da9df6fd73d20ea2fc18b0a3609ffb4110e1baeb"
+
+[[sources]]
+name = "nettle"
+version = "3.10.1"
+stage = "m6-networking"
+filename = "nettle-3.10.1.tar.gz"
+url = "https://ftp.gnu.org/gnu/nettle/nettle-3.10.1.tar.gz"
+sha256 = "b0fcdd7fc0cdea6e80dcf1dd85ba794af0d5b4a57e26397eee3bc193272d9132"
+
+[[sources]]
+name = "gnutls"
+version = "3.8.9"
+stage = "m6-networking"
+filename = "gnutls-3.8.9.tar.xz"
+url = "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.9.tar.xz"
+sha256 = "69e113d802d1670c4d5ac1b99040b1f2d5c7c05daec5003813c049b5184820ed"
+
+[[sources]]
+name = "NetworkManager"
+version = "1.52.0"
+stage = "m6-networking"
+filename = "NetworkManager-1.52.0.tar.xz"
+url = "https://gitlab.freedesktop.org/NetworkManager/NetworkManager/-/releases/1.52.0/downloads/NetworkManager-1.52.0.tar.xz"
+sha256 = "356f21a15da51e4218fd4d0fd78cea61e067b1116a25cddee4af9df05062e92d"
+
+[[sources]]
+name = "dosfstools"
+version = "4.2"
+stage = "m8-storage"
+filename = "dosfstools-4.2.tar.gz"
+url = "https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4.2.tar.gz"
+sha256 = "64926eebf90092dca21b14259a5301b7b98e7b1943e8a201c7d726084809b527"
+
+[[sources]]
+name = "squashfs-tools"
+version = "4.6.1"
+stage = "m9-live-iso"
+filename = "squashfs-tools-4.6.1.tar.gz"
+url = "https://github.com/plougher/squashfs-tools/archive/refs/tags/4.6.1.tar.gz"
+sha256 = "9c4974e07c61547dae14af4ed1f358b7d04618ae194e54d6be72ee126f0d2f53"
