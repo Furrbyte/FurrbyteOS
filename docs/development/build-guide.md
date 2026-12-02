@@ -1,76 +1,88 @@
 # Developer Build Guide
 
-This guide covers running the currently implemented M1.0 validation tooling and preparing an `x86_64` Linux environment for future M1.1–M1.6 builds.
+This guide covers running both the cross-platform M1 validation tooling and the full M1.1–M1.6 LFS 13.0-systemd bootstrap pipeline on the `x86_64` Linux build host.
 
 ---
 
-## 1. Prerequisites for M1.0 Validation Tooling
+## 1. Prerequisites for Validation Tooling (Windows / Linux / CI)
 
-The M1.0 engineering validation package (`furrbyte_build`) uses pure Python (`>= 3.11`) standard library modules (`tomllib`, `hashlib`, `pathlib`, `subprocess`, `dataclasses`, `json`).
+The `furrbyte_build` engine uses pure Python (`>= 3.11`) standard library modules (`tomllib`, `hashlib`, `pathlib`, `subprocess`, `dataclasses`, `json`).
 
-- **Tested on:** Python `3.14.0` + `pytest 9.1.1` on Windows 11 Pro (`x86_64`) and CI Ubuntu Linux (`x86_64`).
-- **Bash wrapper syntax checks:** Git Bash or GNU Bash (`bash -n`).
+- **Tested on:** Python `3.14.0` + `pytest 9.1.1` on Windows 11 Pro (`x86_64`) and Python `3.13.5` + `pytest 8.3.5` inside WSL2 Debian GNU/Linux 13 (`trixie`).
+- **Bash wrapper syntax checks:** GNU Bash (`bash -n`) and strict LF (`\n`) line endings.
 
 ### Running Tests and Validation Commands
 
-From the repository root (`C:\Users\kefisto\FurrbyteOS` or Linux checkout):
+From the repository root (`C:\Users\kefisto\FurrbyteOS` or `/mnt/c/Users/kefisto/FurrbyteOS`):
 
 ```bash
-# 1. Run all unit & integration tests
+# 1. Run all unit & integration tests (60 tests)
 python -m pytest -v
 
-# 2. Validate sources.lock and the 5-stage M1 dependency DAG
-PYTHONPATH=build/engine python -m furrbyte_build manifest-check --print-order
+# 2. Validate sources.lock (70 pinned sources) and the 5-stage / 99-step M1 dependency DAG
+PYTHONPATH=build/engine python -m furrbyte_build manifest-check --require-all-pinned --print-order
 
 # 3. Validate host OS readiness (expected FAIL on Windows, PASS on prepared Linux builder)
 PYTHONPATH=build/engine python -m furrbyte_build host-check
 
-# 4. Validate and initialize an external workspace
-PYTHONPATH=build/engine python -m furrbyte_build workspace-check --workspace /var/tmp/furrbyte-ws --init
-
-# 5. Fail-closed source verification (expected FAIL while sources are pending-pin)
-PYTHONPATH=build/engine python -m furrbyte_build verify-sources --sources-dir /var/tmp/furrbyte-ws/sources
-```
-
-On POSIX/Linux (WSL2 `furrbyte-builder` as user `furbuild`), run pre-build checks, M1.2 cross-toolchain build, and toolchain verification:
-
-```bash
-# M1.1 pre-build readiness & source verification
-./bootstrap/scripts/prepare-host.sh --workspace /home/furbuild/furrbyte-workspace
-./build/scripts/validate-manifests.sh --require-all-pinned --print-order
-./bootstrap/scripts/verify-sources.sh --sources-dir /home/furbuild/furrbyte-workspace/sources --verify-signatures
-
-# M1.2 full cross-toolchain bootstrap (LFS 13.0-systemd Chapter 5)
-./bootstrap/scripts/build-toolchain.sh --workspace /home/furbuild/furrbyte-workspace --jobs 12
-
-# M1.2 single-step rerun (verifies upstream stamps, invalidates downstream stamps)
-./bootstrap/scripts/build-toolchain.sh --workspace /home/furbuild/furrbyte-workspace --step libstdc++-pass1 --jobs 12
-
-# M1.2 cross-toolchain identity, C/C++ header/CRT/lib isolation & target-loader verification
-./bootstrap/scripts/verify-toolchain.sh --workspace /home/furbuild/furrbyte-workspace
-
-# M1.3 Stage 1 temporary tools (LFS 13.0-systemd Chapter 6, 17 packages)
-./bootstrap/scripts/build-temp-tools.sh --workspace /home/furbuild/furrbyte-workspace --jobs 20
-
-# M1.3 single-step rerun
-./bootstrap/scripts/build-temp-tools.sh --workspace /home/furbuild/furrbyte-workspace --step xz-temp --jobs 20
-
-# M1.3 Stage 1 ELF, symlink, .la-cleanup & target-loader verification
-./bootstrap/scripts/verify-temp-tools.sh --workspace /home/furbuild/furrbyte-workspace
+# 4. Validate and initialize an external workspace outside the repository
+PYTHONPATH=build/engine python -m furrbyte_build workspace-check --workspace /path/to/furrbyte-ws --init
 ```
 
 ---
 
-## 2. Provisioning an `x86_64` Linux Build Host from Windows 11
+## 2. Full M1 Bootstrap Build & Verification Pipeline (Linux Build Host)
 
-Compiling Binutils, GCC, glibc, Linux, systemd, and booting QEMU/OVMF **cannot** execute natively on Windows 11. On this workstation (`AMD Ryzen 9 9900X`, `64 GiB RAM`, `D:`/`E:` >200 GiB free), provision an `x86_64` Linux build environment before starting M1.1/M1.2:
+Run inside WSL2 Debian 13 `furrbyte-builder` as unprivileged user `furbuild` (never host `root`):
 
-### Recommended Option A: Dedicated Linux VM or WSL2 (`ext4` native disk on `D:` or `E:`)
+```bash
+WS=/home/furbuild/furrbyte-workspace
 
-1. Install an `x86_64` Linux distribution (e.g., Debian 12/13 or Ubuntu 24.04 LTS) inside WSL2 (storing its `.vhdx` on `D:` or `E:` rather than `C:`, which has limited free space) or in a dedicated Linux VM.
-2. **Keep `$FURRBYTE_WORKSPACE` inside Linux `ext4`** (e.g., `~/furrbyte-workspace`), **never** on `/mnt/c` or `/mnt/d` (NTFS mounts break POSIX permissions, symlinks, and compilation performance).
+# M1.1: Pre-build readiness & fail-closed SHA-256 + OpenPGP source verification
+./bootstrap/scripts/prepare-host.sh --workspace "$WS"
+./build/scripts/validate-manifests.sh --require-all-pinned --print-order
+./bootstrap/scripts/verify-sources.sh --sources-dir "$WS/sources" --verify-signatures
+
+# M1.2 (Stage 0): Cross-toolchain bootstrap (LFS 13.0-systemd Chapter 5)
+./bootstrap/scripts/build-toolchain.sh --workspace "$WS" --jobs 20
+./bootstrap/scripts/verify-toolchain.sh --workspace "$WS"
+
+# M1.3 (Stage 1): Cross-compiled temporary tools (LFS 13.0-systemd Chapter 6, 17 packages)
+./bootstrap/scripts/build-temp-tools.sh --workspace "$WS" --jobs 20
+./bootstrap/scripts/verify-temp-tools.sh --workspace "$WS"
+# Optional explicit Stage 1 sysroot -lgcc_s compatibility check (writes separate m1.3 report):
+./bootstrap/scripts/verify-toolchain.sh --workspace "$WS" --stage1-compat
+
+# Stage 2: Rootless user/mount-namespace chroot & LFS Chapter 7 temporary tools (6 packages + /tools cleanup)
+./bootstrap/scripts/verify-chroot-env.sh --workspace "$WS"
+./bootstrap/scripts/verify-native-compiler.sh --workspace "$WS" --stage stage2
+./bootstrap/scripts/build-stage2.sh --workspace "$WS" --jobs 20
+./bootstrap/scripts/verify-native-compiler.sh --workspace "$WS" --stage stage2-post-cleanup
+
+# Stage 3: Native base system (LFS Chapter 8, 68 packages) & ELF/DYN audit
+./bootstrap/scripts/build-base-system.sh --workspace "$WS" --jobs 20
+./bootstrap/scripts/verify-base-system.sh --workspace "$WS"
+./bootstrap/scripts/verify-native-compiler.sh --workspace "$WS" --stage stage3
+
+# M1.4 & M1.5 (Stage 4): Linux 6.18.10 kernel, systemd rootfs config & GPT/UEFI disk image
+./bootstrap/scripts/build-image.sh --workspace "$WS" --jobs 20
+
+# M1.6: Automated QEMU/OVMF+KVM boot, furuser login, reboot & poweroff verification
+./bootstrap/scripts/verify-boot.sh --workspace "$WS"
+```
+
+All scripts support `--step <step-id>` for deterministic single-step reruns (verifying upstream stamps and invalidating downstream stamps where applicable).
+
+---
+
+## 3. Provisioning an `x86_64` Linux Build Host from Windows 11
+
+Compiling Binutils, GCC, glibc, Linux, systemd, and booting QEMU/OVMF **cannot** execute natively on Windows 11. On this workstation (`AMD Ryzen 9 9900X`, `64 GiB RAM`), provision an `x86_64` Linux build environment before starting M1.1+:
+
+1. Install an `x86_64` Linux distribution (Debian 13 `trixie` `furrbyte-builder` stored on NVMe `E:\FurrbyteLinux\wsl`, with `swap.vhdx` on `E:\FurrbyteLinux\`, configured in `%UserProfile%\.wslconfig` at `20` processors and `32GB` RAM).
+2. **Keep `$FURRBYTE_WORKSPACE` inside Linux `ext4`** (e.g., `/home/furbuild/furrbyte-workspace`), **never** on `/mnt/c` or `/mnt/d` (NTFS mounts break POSIX permissions, subuid ownership, symlinks, and compilation performance).
 3. Install host build tools inside the Linux builder:
    - Essential LFS tools: `bash`, `binutils`, `bison`, `coreutils`, `diffutils`, `findutils`, `gawk`, `gcc`, `g++`, `grep`, `gzip`, `m4`, `make`, `patch`, `perl`, `python3`, `sed`, `tar`, `texinfo`, `xz-utils`, `curl`, `gnupg`
-   - Ensure `/bin/sh` points to `bash` (on Debian/Ubuntu, configure `dash` non-default or verify `/bin/sh -> bash` per LFS requirement)
-   - Rootless image & QEMU tools: `fdisk`/`util-linux`, `dosfstools`, `mtools`, `e2fsprogs`, `qemu-system-x86`, `ovmf`
-4. Run `./bootstrap/scripts/prepare-host.sh --workspace ~/furrbyte-workspace` and confirm zero `FAIL` checks.
+   - Ensure `/bin/sh` points to `bash`, `/usr/bin/awk` to `gawk`, and `/usr/bin/yacc` to `bison.yacc`
+   - Rootless namespace, image & QEMU tools: `podman`, `uidmap`, `fdisk`/`util-linux`, `dosfstools`, `mtools`, `e2fsprogs`, `qemu-system-x86`, `ovmf`
+4. Run `./bootstrap/scripts/prepare-host.sh --workspace ~/furrbyte-workspace` and confirm `FAIL=0`.

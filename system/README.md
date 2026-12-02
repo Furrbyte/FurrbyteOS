@@ -1,10 +1,13 @@
 # System Configuration (`system/`)
 
-**Target Milestones:** M1.3–M1.5 (Kernel, systemd, UEFI GRUB, minimal rootfs)  
-**Status:** Planned — Not implemented
+**Target Milestones:** M1.4–M1.5 (minimal kernel config) & M5+ (full system hardening/policies)  
+**Status:** Partially implemented (`M1` kernel config implemented; broader `system/` subtrees planned)
 
-## Responsibility
+## Implemented (`M1`)
 
-Kernel configurations (`kernel/`), init configuration (`init/`), GRUB UEFI boot assets (`boot/`), systemd units (`services/`), FHS/filesystem skeletons (`filesystem/`), and base `/etc` configurations (`configuration/`).
+- `system/kernel/m1-x86_64.config` — deterministic Kconfig fragment merged over Linux `6.18.10` `defconfig` enabling UEFI/GPT boot, `ext4`/`vfat`/POSIX ACLs, VirtIO/AHCI storage, serial/framebuffer consoles, cgroups v2, namespaces, and networking for M1 (`systemd 259.1` + QEMU/OVMF).
+- M1 `/etc` runtime baseline (`os-release`, `fstab`, `profile`, `hosts`, `grub.cfg`, `furuser`, `getty@tty1`, `serial-getty@ttyS0`) is generated deterministically in [`bootstrap/recipes/stage4/02-rootfs-config.sh`](../bootstrap/recipes/stage4/02-rootfs-config.sh).
 
-Not implemented in M1.0. Will be populated during M1.3–M1.5.
+## Planned (M5+)
+
+- Dedicated policy units, hardened sysctl/kmod profiles, and initramfs / LUKS2 configuration under `system/{init,boot,services,filesystem,configuration}/`.
