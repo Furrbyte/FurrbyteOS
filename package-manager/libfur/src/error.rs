@@ -78,6 +78,9 @@ pub enum FurError {
     #[error("invalid version or constraint '{0}': {1}")]
     VersionError(String, String),
 
+    #[error("repository / TUF verification error: {0}")]
+    RepoError(String),
+
     #[error("injected test fault triggered at '{0}'")]
     InjectedFault(String),
 

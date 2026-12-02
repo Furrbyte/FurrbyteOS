@@ -1,7 +1,7 @@
 # Furrbyte Signed Repository Format Specification
 
 > [!NOTE]
-> **Status:** Initial design specification for **Milestone M4 (Repository)**. Not implemented in M1.0.
+> **Status:** TUF v1.0.31 signed development repository implemented and tested in [`package-manager/furrepo`](../../package-manager/furrepo/Cargo.toml) and `libfur::repo` (see [`ADR-0009`](../architecture/design-decisions/ADR-0009-tuf-signed-repository-and-furrepo.md)).
 
 ---
 

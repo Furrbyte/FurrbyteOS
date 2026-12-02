@@ -4,6 +4,7 @@ pub mod error;
 pub mod metadata;
 pub mod path;
 pub mod planner;
+pub mod repo;
 pub mod triggers;
 pub mod tx;
 pub mod version;

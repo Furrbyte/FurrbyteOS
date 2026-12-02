@@ -1,4 +1,8 @@
+use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
+use libfur::repo::{
+    repo_client_add, repo_client_install_or_upgrade, repo_client_search, repo_client_sync,
+};
 use libfur::{
     generate_ed25519_keypair, get_package, get_package_files, init_root, install_packages,
     list_packages, load_key_file, open_db, pack_package, recover_root, remove_packages,
@@ -12,6 +16,10 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(name = "furpkg", version, about = "Furrbyte Linux native package manager")]
 struct Cli {
+    /// Override current UTC clock (RFC3339) for deterministic TUF expiration tests
+    #[arg(long, global = true)]
+    now_utc: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -156,6 +164,71 @@ enum Commands {
         #[arg(long)]
         public_out: PathBuf,
     },
+    /// Pin a TUF repository URL and initial trusted root.json in a target root
+    RepoAdd {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        trusted_root: PathBuf,
+        #[arg(long)]
+        allow_live_root: bool,
+    },
+    /// Sync and cryptographically verify TUF metadata (root/timestamp/snapshot/targets/index)
+    RepoSync {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        allow_live_root: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search verified packages in a synced repository
+    RepoSearch {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        name: String,
+        query: Option<String>,
+        #[arg(long)]
+        allow_live_root: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fetch, TUF-verify, and install/upgrade packages from a configured repository
+    RepoInstall {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(required = true)]
+        packages: Vec<String>,
+        #[arg(long)]
+        upgrade: bool,
+        #[arg(long)]
+        pubkey: Option<PathBuf>,
+        #[arg(long)]
+        allow_live_root: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn resolve_now(arg: Option<&str>) -> Result<DateTime<Utc>, String> {
+    let raw = arg
+        .map(|s| s.to_string())
+        .or_else(|| std::env::var("FURPKG_TEST_NOW_UTC").ok());
+    match raw {
+        Some(s) => DateTime::parse_from_rfc3339(s.trim())
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|e| format!("invalid --now-utc '{s}': {e}")),
+        None => Ok(Utc::now()),
+    }
 }
 
 fn load_pubkey_hex(pubkey: Option<&PathBuf>) -> Result<Option<String>, String> {
@@ -170,6 +243,7 @@ fn load_pubkey_hex(pubkey: Option<&PathBuf>) -> Result<Option<String>, String> {
 
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
+    let now = resolve_now(cli.now_utc.as_deref())?;
     match cli.command {
         Commands::Pack {
             staging,
@@ -466,6 +540,89 @@ fn run() -> Result<(), String> {
                 private_out.display(),
                 public_out.display()
             );
+        }
+        Commands::RepoAdd {
+            root,
+            name,
+            url,
+            trusted_root,
+            allow_live_root,
+        } => {
+            let cfg = repo_client_add(&root, &name, &url, &trusted_root, allow_live_root)
+                .map_err(|e| e.to_string())?;
+            println!("ADDED REPO '{}' -> {}", cfg.name, cfg.url);
+        }
+        Commands::RepoSync {
+            root,
+            name,
+            allow_live_root,
+            json,
+        } => {
+            let rep =
+                repo_client_sync(&root, &name, now, allow_live_root).map_err(|e| e.to_string())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            } else {
+                println!(
+                    "SYNCED '{}' (root=v{}, timestamp=v{}, snapshot=v{}, targets=v{}, packages={})",
+                    rep.repo_name,
+                    rep.root_version,
+                    rep.timestamp_version,
+                    rep.snapshot_version,
+                    rep.targets_version,
+                    rep.package_count
+                );
+            }
+        }
+        Commands::RepoSearch {
+            root,
+            name,
+            query,
+            allow_live_root,
+            json,
+        } => {
+            let hits = repo_client_search(&root, &name, query.as_deref(), allow_live_root)
+                .map_err(|e| e.to_string())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits).unwrap());
+            } else {
+                for p in hits {
+                    println!("{}\t{}-{}\t{}\t{}", p.name, p.version, p.release, p.architecture, p.description);
+                }
+            }
+        }
+        Commands::RepoInstall {
+            root,
+            name,
+            packages,
+            upgrade,
+            pubkey,
+            allow_live_root,
+            json,
+        } => {
+            let opts = TxOptions {
+                allow_live_root,
+                verifying_key_hex: load_pubkey_hex(pubkey.as_ref())?,
+                ..Default::default()
+            };
+            let res = repo_client_install_or_upgrade(
+                &root, &name, &packages, &opts, now, upgrade,
+            )
+            .map_err(|e| e.to_string())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            } else {
+                for s in res {
+                    println!(
+                        "{} {} ({:?} -> {:?}, files={})",
+                        s.action.to_uppercase(),
+                        s.package_name,
+                        s.old_version,
+                        s.new_version,
+                        s.files_affected
+                    );
+                }
+            }
         }
     }
     Ok(())

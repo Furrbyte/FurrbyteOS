@@ -1,0 +1,176 @@
+use chrono::{DateTime, Utc};
+use clap::{Parser, Subcommand};
+use libfur::archive::{load_key_file, VerifyOptions};
+use libfur::repo::{repo_add_package, repo_init, repo_rotate_root, repo_verify_dir};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = "furrepo", version, about = "Furrbyte Linux TUF v1.0.31 signed repository tool")]
+struct Cli {
+    /// Override current UTC clock (RFC3339) for deterministic expiration testing
+    #[arg(long, global = true)]
+    now_utc: Option<String>,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Initialize a new TUF v1.0.31 repository and generate local role keys outside Git
+    Init {
+        #[arg(long)]
+        repo_dir: PathBuf,
+        #[arg(long)]
+        key_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify and add a .fur package to the repository, publishing metadata atomically
+    Add {
+        #[arg(long)]
+        repo_dir: PathBuf,
+        #[arg(long)]
+        key_dir: PathBuf,
+        #[arg(long)]
+        package: PathBuf,
+        #[arg(long)]
+        pkg_pubkey: Option<PathBuf>,
+        #[arg(long)]
+        allow_unsigned_pkg: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify repository metadata and all target .fur digests against a trusted root.json
+    Verify {
+        #[arg(long)]
+        repo_dir: PathBuf,
+        #[arg(long)]
+        trusted_root: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rotate the repository root Ed25519 key (produces <N+1>.root.json signed by old & new keys)
+    RotateRoot {
+        #[arg(long)]
+        repo_dir: PathBuf,
+        #[arg(long)]
+        key_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn resolve_now(arg: Option<&str>) -> Result<DateTime<Utc>, String> {
+    let raw = arg
+        .map(|s| s.to_string())
+        .or_else(|| std::env::var("FURPKG_TEST_NOW_UTC").ok());
+    match raw {
+        Some(s) => DateTime::parse_from_rfc3339(s.trim())
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|e| format!("invalid --now-utc '{s}': {e}")),
+        None => Ok(Utc::now()),
+    }
+}
+
+fn run() -> Result<(), String> {
+    let cli = Cli::parse();
+    let now = resolve_now(cli.now_utc.as_deref())?;
+
+    match cli.command {
+        Commands::Init {
+            repo_dir,
+            key_dir,
+            json,
+        } => {
+            let rep = repo_init(&repo_dir, &key_dir, now).map_err(|e| e.to_string())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            } else {
+                println!(
+                    "INITIALIZED TUF v1.0.31 repo at {} (root=v{}, targets=v{}, snapshot=v{}, timestamp=v{})",
+                    rep.repo_dir, rep.root_version, rep.targets_version, rep.snapshot_version, rep.timestamp_version
+                );
+            }
+        }
+        Commands::Add {
+            repo_dir,
+            key_dir,
+            package,
+            pkg_pubkey,
+            allow_unsigned_pkg,
+            json,
+        } => {
+            let verifying_key_hex = match &pkg_pubkey {
+                Some(p) => Some(load_key_file(p).map_err(|e| e.to_string())?.key_hex),
+                None => None,
+            };
+            let vopts = VerifyOptions {
+                allow_unsigned: allow_unsigned_pkg,
+                verifying_key_hex,
+                allow_privileged_bits: false,
+            };
+            let rep = repo_add_package(&repo_dir, &key_dir, &package, &vopts, now)
+                .map_err(|e| e.to_string())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            } else {
+                println!(
+                    "PUBLISHED {} (packages={}, targets=v{}, snapshot=v{}, timestamp=v{})",
+                    rep.repo_dir,
+                    rep.package_count,
+                    rep.targets_version,
+                    rep.snapshot_version,
+                    rep.timestamp_version
+                );
+            }
+        }
+        Commands::Verify {
+            repo_dir,
+            trusted_root,
+            json,
+        } => {
+            let rep =
+                repo_verify_dir(&repo_dir, &trusted_root, now).map_err(|e| e.to_string())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            } else {
+                println!(
+                    "REPO VERIFY PASS: root=v{}, targets=v{}, snapshot=v{}, timestamp=v{}, packages={}",
+                    rep.root_version,
+                    rep.targets_version,
+                    rep.snapshot_version,
+                    rep.timestamp_version,
+                    rep.package_count
+                );
+            }
+        }
+        Commands::RotateRoot {
+            repo_dir,
+            key_dir,
+            json,
+        } => {
+            let rep = repo_rotate_root(&repo_dir, &key_dir, now).map_err(|e| e.to_string())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            } else {
+                println!(
+                    "ROTATED ROOT: {} -> root=v{}",
+                    rep.repo_dir, rep.root_version
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("ERROR: {msg}");
+            ExitCode::from(2)
+        }
+    }
+}

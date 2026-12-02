@@ -6,6 +6,7 @@ license.workspace = true
 description = "Furrbyte Linux native package manager CLI"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 clap = { version = "4", features = ["derive"] }
 libfur = { path = "../libfur" }
 serde_json = "1"
