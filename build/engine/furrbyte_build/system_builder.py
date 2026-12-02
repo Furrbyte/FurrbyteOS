@@ -234,6 +234,13 @@ def build_chroot_command(
     """Construct the rootless `podman unshare` + private mount/pid ns + `chroot` command."""
     ws = workspace.resolve()
     lfs_root = ws / "rootfs"
+    rdir = recipes_dir.resolve()
+    if (rdir.parent / "stage2").is_dir() and rdir.name.startswith("stage"):
+        recipes_mount = rdir.parent
+        recipe_in_chroot = f"/recipes/{rdir.name}/{recipe_filename}"
+    else:
+        recipes_mount = rdir
+        recipe_in_chroot = f"/recipes/{recipe_filename}"
     return [
         "podman",
         "unshare",
@@ -248,9 +255,9 @@ def build_chroot_command(
         str(lfs_root),
         str(ws / "sources"),
         str(step_build_dir.resolve()),
-        str(recipes_dir.resolve()),
+        str(recipes_mount),
         str(jobs),
-        f"/recipes/{recipe_filename}",
+        recipe_in_chroot,
         phase,
     ]
 
@@ -305,12 +312,12 @@ def _step_sentinels(ws: Path, stage: str, step_id: str) -> tuple[Path, ...]:
         "ncurses": (lfs / "usr" / "lib" / "libncursesw.so.6", lfs / "usr" / "lib" / "libncurses.so"),
         "sed": (lfs / "usr" / "bin" / "sed",),
         "psmisc": (lfs / "usr" / "bin" / "fuser", lfs / "usr" / "bin" / "killall"),
-        "gettext": (lfs / "usr" / "bin" / "msgfmt", lfs / "usr" / "lib" / "libintl.so"),
+        "gettext": (lfs / "usr" / "bin" / "msgfmt", lfs / "usr" / "lib" / "preloadable_libintl.so"),
         "bison": (lfs / "usr" / "bin" / "bison",),
         "grep": (lfs / "usr" / "bin" / "grep",),
         "bash": (lfs / "usr" / "bin" / "bash",),
         "libtool": (lfs / "usr" / "bin" / "libtool", lfs / "usr" / "lib" / "libltdl.so"),
-        "gdbm": (lfs / "usr" / "lib" / "libgdbm.so"),
+        "gdbm": (lfs / "usr" / "lib" / "libgdbm.so",),
         "gperf": (lfs / "usr" / "bin" / "gperf",),
         "expat": (lfs / "usr" / "lib" / "libexpat.so.1",),
         "perl": (lfs / "usr" / "bin" / "perl",),
