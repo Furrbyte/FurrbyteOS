@@ -30,5 +30,6 @@ target_link_libraries(furrbyte-pkg-gui PRIVATE
 
 install(TARGETS furrbyte-pkg-gui DESTINATION bin)
 install(PROGRAMS helper/furrbyte-pkg-helper DESTINATION libexec)
+install(PROGRAMS helper/furrbyte-pkg-list DESTINATION libexec)
 install(FILES policy/org.furrbyte.pkg.policy DESTINATION share/polkit-1/actions)
 install(FILES data/org.furrbyte.pkg.desktop DESTINATION share/applications)

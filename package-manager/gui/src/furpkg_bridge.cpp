@@ -21,14 +21,17 @@ QString FurpkgBridge::runCommand(const QString &program, const QStringList &args
     emit busyChanged();
     QProcess proc;
     proc.start(program, args);
-    proc.waitForFinished(120000);
+    const bool finished = proc.waitForStarted() && proc.waitForFinished(120000);
     if (exitCode) {
-        *exitCode = proc.exitCode();
+        *exitCode = finished && proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -1;
     }
     const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
     const QString err = QString::fromUtf8(proc.readAllStandardError()).trimmed();
     m_busy = false;
     emit busyChanged();
+    if (!finished) {
+        return proc.errorString();
+    }
     if (!out.isEmpty() && !err.isEmpty()) {
         return out + "\n" + err;
     }
@@ -37,7 +40,10 @@ QString FurpkgBridge::runCommand(const QString &program, const QStringList &args
 
 void FurpkgBridge::refreshInstalled() {
     int rc = -1;
-    const QString raw = runCommand("/usr/bin/furpkg", {"list", "--root", "/", "--allow-live-root", "--json"}, &rc);
+    QString raw = runCommand("/usr/bin/furpkg", {"list", "--root", "/", "--allow-live-root", "--json"}, &rc);
+    if (rc != 0 && raw.contains("readonly database")) {
+        raw = runCommand("/usr/bin/pkexec", {"/usr/libexec/furrbyte-pkg-list"}, &rc);
+    }
     QVariantList items;
     if (rc == 0) {
         const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
@@ -56,7 +62,7 @@ void FurpkgBridge::refreshInstalled() {
 
 QString FurpkgBridge::verifyPackage(const QString &name) {
     int rc = -1;
-    const QString out = runCommand("/usr/bin/furpkg", {"verify-installed", "--root", "/", "--allow-live-root", name}, &rc);
+    const QString out = runCommand("/usr/bin/pkexec", {"/usr/libexec/furrbyte-pkg-helper", "verify-installed", name}, &rc);
     setStatus(rc == 0 ? QString("Verified %1: %2").arg(name, out) : QString("Verify failed: %1").arg(out));
     return m_lastStatus;
 }

@@ -31,6 +31,11 @@ case "$CMD" in
     validate_ident "$PKG"
     exec /usr/bin/furpkg remove --root / --allow-live-root "$PKG"
     ;;
+  verify-installed)
+    PKG="${2:-}"
+    validate_ident "$PKG"
+    exec /usr/bin/furpkg verify-installed --root / --allow-live-root -- "$PKG"
+    ;;
   *)
     echo "ERROR: Unsupported helper action: $CMD" >&2
     exit 2
