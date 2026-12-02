@@ -616,6 +616,19 @@ pub fn execute_install(
         run_cmd("chroot", &[target_mnt.to_str().unwrap(), "/usr/sbin/ldconfig"], None)?;
         steps.push("configured_identity_fstab_crypttab_and_uefi_boot".to_string());
 
+        if target_mnt.join("usr/lib/systemd/system/sddm.service").is_file() {
+            let root = target_mnt.to_str().unwrap();
+            run_cmd("systemctl", &["--root", root, "enable", "sddm.service"], None)?;
+            run_cmd("systemctl", &["--root", root, "set-default", "graphical.target"], None)?;
+            let user_units = target_mnt.join("usr/lib/systemd/user");
+            for unit in ["pipewire.socket", "pipewire-pulse.socket", "wireplumber.service"] {
+                if user_units.join(unit).is_file() {
+                    run_cmd("systemctl", &["--root", root, "--global", "enable", unit], None)?;
+                }
+            }
+            steps.push("enabled_graphical_desktop".to_string());
+        }
+
         Ok((btrfs_uuid, pkgs.len()))
     })();
 

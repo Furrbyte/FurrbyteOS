@@ -19,8 +19,10 @@ FURRBYTE_ROOT_PARTUUID="f0000001-0001-4000-a000-000000000002"
 FURRBYTE_DISK_GUID="f0000001-0001-4000-a000-000000000000"
 FURRBYTE_ROOT_LABEL="FURRBYTE_ROOT"
 
-OUT_DIR="${FURRBYTE_WORKSPACE}/artifacts/m1.5"
-IMG_PATH="${OUT_DIR}/furrbyte-m1-x86_64.img"
+IMG_PATH="${FURRBYTE_IMAGE_PATH:-${FURRBYTE_WORKSPACE}/artifacts/m1.5/furrbyte-m1-x86_64.img}"
+OUT_DIR="$(dirname -- "$IMG_PATH")"
+IMG_NAME="$(basename -- "$IMG_PATH")"
+KERNEL_IMAGE="${FURRBYTE_KERNEL_IMAGE:-vmlinuz-6.18.10-furrbyte}"
 STAGE_ROOT="${STEP_BUILD_DIR}/rootfs-stage"
 ESP_IMG="${STEP_BUILD_DIR}/esp.fat32.img"
 ROOT_IMG="${STEP_BUILD_DIR}/root.ext4.img"
@@ -39,7 +41,7 @@ case "$PHASE" in
       fi
     done
     test -f "${LFS}/boot/efi-bootx64.efi"
-    test -f "${LFS}/boot/vmlinuz-6.18.10-furrbyte"
+    test -f "${LFS}/boot/${KERNEL_IMAGE}"
     ;;
   configure)
     podman unshare rm -rf "$STAGE_ROOT" "$ESP_IMG" "$ROOT_IMG"
@@ -80,7 +82,8 @@ case "$PHASE" in
     e2fsck -fn "$ROOT_IMG"
 
     # 4. Assemble full GPT disk image
-    TMP_DISK="${STEP_BUILD_DIR}/furrbyte-m1-x86_64.img.tmp"
+    TMP_DISK="${STEP_BUILD_DIR}/${IMG_NAME}.tmp"
+    truncate -s 0 "$TMP_DISK"
     truncate -s "$((TOTAL_SECTORS * 512))" "$TMP_DISK"
     sfdisk --no-reread "$TMP_DISK" << EOF
 label: gpt
@@ -91,13 +94,13 @@ first-lba: 2048
 part1 : start=${ESP_START_SEC}, size=${ESP_SECTORS}, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=${FURRBYTE_ESP_PARTUUID}, name="FURRBYTE-ESP"
 part2 : start=${ROOT_START_SEC}, size=${ROOT_SECTORS}, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=${FURRBYTE_ROOT_PARTUUID}, name="FURRBYTE-ROOT"
 EOF
-    dd if="$ESP_IMG" of="$TMP_DISK" bs=512 seek="$ESP_START_SEC" conv=notrunc status=none
-    dd if="$ROOT_IMG" of="$TMP_DISK" bs=512 seek="$ROOT_START_SEC" conv=notrunc status=none
+    dd if="$ESP_IMG" of="$TMP_DISK" bs=1M seek="$((ESP_START_SEC / 2048))" conv=notrunc,sparse status=none
+    dd if="$ROOT_IMG" of="$TMP_DISK" bs=1M seek="$((ROOT_START_SEC / 2048))" conv=notrunc,sparse status=none
     mv -f "$TMP_DISK" "${IMG_PATH}.building"
     ;;
   install)
     mv -f "${IMG_PATH}.building" "$IMG_PATH"
-    (cd "$OUT_DIR" && sha256sum "furrbyte-m1-x86_64.img" > "furrbyte-m1-x86_64.img.sha256")
+    (cd "$OUT_DIR" && sha256sum -- "$IMG_NAME" > "${IMG_NAME}.sha256")
     ;;
   post)
     test -s "$IMG_PATH"
