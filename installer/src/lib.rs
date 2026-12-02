@@ -12,6 +12,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use thiserror::Error;
 
+const GPT_ESP_GUID: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
+const GPT_MSR_GUID: &str = "E3C9E316-0B5C-4DB8-817D-F92DF00215AE";
+const GPT_WINRE_GUID: &str = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC";
+const ALONGSIDE_MIN_FREE_MIB: u64 = 12288;
+const USE_PART_MIN_ESP_FREE_BYTES: u64 = 64 * 1024 * 1024;
+const USE_PART_MIN_ROOT_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstallMode {
+    #[default]
+    WipeDisk,
+    Alongside,
+    UsePartition,
+}
+
 #[derive(Debug, Error)]
 pub enum InstallerError {
     #[error("safety check failed: {0}")]
@@ -40,11 +56,97 @@ pub struct BlockDeviceInfo {
     pub mountpoints: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiskCandidate {
+    pub path: String,
+    pub kernel_name: String,
+    pub model: String,
+    pub serial: String,
+    pub size_bytes: u64,
+    pub removable: bool,
+    pub mounted: bool,
+    pub mountpoints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PartitionInfo {
+    pub path: String,
+    pub number: u32,
+    pub start_sector: u64,
+    pub size_sectors: u64,
+    pub size_bytes: u64,
+    pub part_type: String,
+    pub name: String,
+    pub fstype: String,
+    pub label: String,
+    pub uuid: String,
+    pub is_esp: bool,
+    pub is_protected_os: bool,
+    pub mounted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiskInspection {
+    pub device: String,
+    pub serial: String,
+    pub size_bytes: u64,
+    pub label: String,
+    pub sector_size: u64,
+    pub first_lba: u64,
+    pub last_lba: u64,
+    pub partitions: Vec<PartitionInfo>,
+    pub largest_free_start_sector: u64,
+    pub largest_free_end_sector: u64,
+    pub largest_free_bytes: u64,
+    pub detected_esp: Option<String>,
+    pub windows_detected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PasswordsInput {
+    pub luks_passphrase: String,
+    #[serde(default)]
+    pub user_password: Option<String>,
+    #[serde(default)]
+    pub root_password: Option<String>,
+}
+
+pub fn parse_passwords_json(raw: &str) -> Result<PasswordsInput> {
+    let parsed: PasswordsInput = serde_json::from_str(raw.trim()).map_err(|e| {
+        InstallerError::Validation(format!("invalid passwords JSON on stdin: {e}"))
+    })?;
+    for (label, val) in [
+        ("user_password", parsed.user_password.as_deref()),
+        ("root_password", parsed.root_password.as_deref()),
+    ] {
+        if let Some(pw) = val {
+            if pw.contains('\n') || pw.contains('\r') || pw.contains('\0') {
+                return Err(InstallerError::Validation(format!(
+                    "{label} contains forbidden control characters"
+                )));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+fn emit_progress(pct: u8, msg: &str) {
+    eprintln!("PROGRESS {pct} {msg}");
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstallRequest {
     pub target_device: String,
     pub expect_serial: String,
     pub expect_size_bytes: u64,
+    #[serde(default)]
+    pub mode: InstallMode,
+    #[serde(default)]
+    pub esp_partition: Option<String>,
+    #[serde(default)]
+    pub root_partition: Option<String>,
+    #[serde(default = "default_boot_mib")]
+    pub boot_mib: u64,
     pub hostname: String,
     pub username: String,
     pub user_password: String,
@@ -60,6 +162,10 @@ pub struct InstallRequest {
     pub confirm_destructive_format: bool,
 }
 
+fn default_boot_mib() -> u64 {
+    512
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartitionSpec {
     pub index: u32,
@@ -73,9 +179,13 @@ pub struct PartitionSpec {
 pub struct InstallPlan {
     pub schema_version: u32,
     pub generated_at_utc: DateTime<Utc>,
+    pub mode: InstallMode,
     pub target_device: String,
     pub verified_serial: String,
     pub verified_size_bytes: u64,
+    pub esp_partition: Option<String>,
+    pub root_partition: Option<String>,
+    pub boot_mib: u64,
     pub hostname: String,
     pub username: String,
     pub timezone: String,
@@ -92,12 +202,14 @@ pub struct InstallPlan {
 pub struct InstallReport {
     pub schema_version: u32,
     pub completed_at_utc: DateTime<Utc>,
+    pub mode: InstallMode,
     pub dry_run: bool,
     pub status: String,
     pub target_device: String,
     pub verified_serial: String,
     pub verified_size_bytes: u64,
     pub esp_uuid: Option<String>,
+    pub boot_uuid: Option<String>,
     pub luks_uuid: Option<String>,
     pub btrfs_uuid: Option<String>,
     pub installed_packages: usize,
@@ -145,13 +257,14 @@ pub fn probe_block_device(dev_path: &str, sys_block_root: &Path, proc_mounts_pat
         .map_err(|_| InstallerError::SafetyViolation(format!("invalid sector count: {sectors_raw:?}")))?;
     let size_bytes = sectors.saturating_mul(512);
 
-    // Serial may be at /sys/block/<dev>/serial (virtio-blk) or /sys/block/<dev>/device/serial (SCSI/ATA)
+    // Serial may be at /sys/block/<dev>/serial (virtio-blk/NVMe) or device/{serial,vpd_pg80,wwid}
     let serial = read_first_nonempty(&[
         sys_dev.join("serial"),
         sys_dev.join("device/serial"),
         sys_dev.join("device/vpd_pg80"),
+        sys_dev.join("device/wwid"),
     ])
-    .unwrap_or_default();
+    .unwrap_or_else(|| format!("NOSERIAL-{kernel_name}-{size_bytes}"));
 
     let mounts_raw = fs::read_to_string(proc_mounts_path).unwrap_or_default();
     let mut mountpoints = Vec::new();
@@ -174,6 +287,56 @@ pub fn probe_block_device(dev_path: &str, sys_block_root: &Path, proc_mounts_pat
     })
 }
 
+/// Discover non-virtual physical/virtual disk candidates for the graphical picker.
+pub fn list_candidate_disks(sys_block_root: &Path, proc_mounts_path: &Path) -> Result<Vec<DiskCandidate>> {
+    if !sys_block_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(sys_block_root)? {
+        let entry = entry?;
+        let Some(kname) = entry.file_name().to_str().map(|s| s.to_string()) else {
+            continue;
+        };
+        if ["loop", "ram", "sr", "zram", "dm-", "fd"]
+            .iter()
+            .any(|pref| kname.starts_with(pref))
+        {
+            continue;
+        }
+        names.push(kname);
+    }
+    names.sort();
+
+    let mut out = Vec::new();
+    for kname in names {
+        let dev_path = format!("/dev/{kname}");
+        let Ok(info) = probe_block_device(&dev_path, sys_block_root, proc_mounts_path) else {
+            continue;
+        };
+        if info.size_bytes == 0 {
+            continue;
+        }
+        let sys_dev = sys_block_root.join(&kname);
+        let removable = fs::read_to_string(sys_dev.join("removable"))
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false);
+        let model = read_first_nonempty(&[sys_dev.join("device/model")])
+            .unwrap_or_else(|| kname.clone());
+        out.push(DiskCandidate {
+            path: info.path,
+            kernel_name: info.kernel_name,
+            model,
+            serial: info.serial,
+            size_bytes: info.size_bytes,
+            removable,
+            mounted: info.mounted,
+            mountpoints: info.mountpoints,
+        });
+    }
+    Ok(out)
+}
+
 fn read_first_nonempty(paths: &[PathBuf]) -> Option<String> {
     for p in paths {
         if let Ok(raw) = fs::read(p) {
@@ -191,9 +354,335 @@ fn read_first_nonempty(paths: &[PathBuf]) -> Option<String> {
     None
 }
 
+/// Split a Linux partition path such as `/dev/nvme0n1p1` or `/dev/vda2` into `(disk_path, part_number)`.
+pub fn split_partition_path(part_path: &str) -> Result<(String, u32)> {
+    if !part_path.starts_with("/dev/") {
+        return Err(InstallerError::Validation(format!(
+            "partition path must start with /dev/, got: {part_path}"
+        )));
+    }
+    let tail = &part_path["/dev/".len()..];
+    if tail.is_empty() || tail.contains('/') {
+        return Err(InstallerError::Validation(format!("invalid partition path: {part_path}")));
+    }
+    let digits_start = tail
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map(|idx| idx + 1)
+        .unwrap_or(0);
+    if digits_start == 0 || digits_start >= tail.len() {
+        return Err(InstallerError::Validation(format!(
+            "partition path missing partition number: {part_path}"
+        )));
+    }
+    let part_num: u32 = tail[digits_start..]
+        .parse()
+        .map_err(|_| InstallerError::Validation(format!("invalid partition number: {part_path}")))?;
+    if part_num == 0 {
+        return Err(InstallerError::Validation(format!(
+            "partition number must be >= 1: {part_path}"
+        )));
+    }
+    let mut base = &tail[..digits_start];
+    let needs_p = ["nvme", "mmcblk", "loop", "nbd", "md"]
+        .iter()
+        .any(|pref| tail.starts_with(pref));
+    if needs_p {
+        if !(base.ends_with('p') && base[..base.len() - 1].ends_with(|c: char| c.is_ascii_digit())) {
+            return Err(InstallerError::Validation(format!(
+                "path is a whole disk rather than a partition: {part_path}"
+            )));
+        }
+        base = &base[..base.len() - 1];
+    } else if base.ends_with('p') && base[..base.len() - 1].ends_with(|c: char| c.is_ascii_digit()) {
+        base = &base[..base.len() - 1];
+    }
+    if base.is_empty() {
+        return Err(InstallerError::Validation(format!("invalid disk prefix in {part_path}")));
+    }
+    Ok((format!("/dev/{base}"), part_num))
+}
+
+pub fn is_protected_partition_type(part_type: &str) -> (bool, bool) {
+    let is_esp = part_type.eq_ignore_ascii_case(GPT_ESP_GUID);
+    let is_protected = is_esp
+        || part_type.eq_ignore_ascii_case(GPT_MSR_GUID)
+        || part_type.eq_ignore_ascii_case(GPT_WINRE_GUID);
+    (is_esp, is_protected)
+}
+
+/// Find the widest 1 MiB-aligned contiguous unallocated region `[start_sector, end_sector]` inclusive.
+pub fn find_largest_free_gap(
+    first_lba: u64,
+    last_lba: u64,
+    partitions: &[(u64, u64)],
+    sector_size: u64,
+) -> Option<(u64, u64)> {
+    if last_lba <= first_lba {
+        return None;
+    }
+    let align = (1024 * 1024) / sector_size.max(512).max(1);
+    let align = align.max(1);
+    let mut spans: Vec<(u64, u64)> = partitions.iter().copied().filter(|(_, sz)| *sz > 0).collect();
+    spans.sort_unstable_by_key(|(start, _)| *start);
+
+    let mut best: Option<(u64, u64)> = None;
+    let align_up = |v: u64| ((v + align - 1) / align) * align;
+    let align_down = |v: u64| (v / align) * align;
+    let consider = |best: &mut Option<(u64, u64)>, raw_start: u64, raw_end_excl: u64| {
+        if raw_end_excl <= raw_start {
+            return;
+        }
+        let s = align_up(raw_start);
+        let e_excl = align_down(raw_end_excl);
+        if e_excl > s {
+            let span = e_excl - s;
+            if best.map(|(bs, be)| be - bs + 1 < span).unwrap_or(true) {
+                *best = Some((s, e_excl - 1));
+            }
+        }
+    };
+
+    let mut cursor = first_lba;
+    for (p_start, p_size) in spans {
+        if p_start > cursor {
+            consider(&mut best, cursor, p_start);
+        }
+        cursor = cursor.max(p_start.saturating_add(p_size));
+    }
+    if last_lba >= cursor {
+        consider(&mut best, cursor, last_lba + 1);
+    }
+    best
+}
+
+fn partition_mountpoints(part_path: &str, proc_mounts_path: &Path) -> Vec<String> {
+    let mounts_raw = fs::read_to_string(proc_mounts_path).unwrap_or_default();
+    let mut out = Vec::new();
+    for line in mounts_raw.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(src) = parts.next() else { continue };
+        let Some(mp) = parts.next() else { continue };
+        if src == part_path {
+            out.push(format!("{src} -> {mp}"));
+        }
+    }
+    out
+}
+
+fn read_blkid_kv(dev_node: &str) -> (String, String, String) {
+    let Ok(out) = run_cmd("blkid", &["-o", "export", dev_node], None) else {
+        return (String::new(), String::new(), String::new());
+    };
+    let mut fstype = String::new();
+    let mut label = String::new();
+    let mut uuid = String::new();
+    for line in out.lines() {
+        if let Some(v) = line.strip_prefix("TYPE=") {
+            fstype = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("LABEL=") {
+            label = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("UUID=") {
+            uuid = v.trim().to_string();
+        }
+    }
+    (fstype, label, uuid)
+}
+
+/// Inspect a block device partition table, filesystems, Windows markers, and unallocated space (read-only).
+pub fn inspect_disk(
+    dev_path: &str,
+    sys_block_root: &Path,
+    proc_mounts_path: &Path,
+) -> Result<DiskInspection> {
+    let info = probe_block_device(dev_path, sys_block_root, proc_mounts_path)?;
+    let Ok(raw_json) = run_cmd("sfdisk", &["-J", dev_path], None) else {
+        return Ok(DiskInspection {
+            device: info.path,
+            serial: info.serial,
+            size_bytes: info.size_bytes,
+            label: "none".to_string(),
+            sector_size: 512,
+            first_lba: 0,
+            last_lba: 0,
+            partitions: Vec::new(),
+            largest_free_start_sector: 0,
+            largest_free_end_sector: 0,
+            largest_free_bytes: 0,
+            detected_esp: None,
+            windows_detected: false,
+        });
+    };
+
+    let parsed: serde_json::Value = serde_json::from_str(&raw_json).map_err(|e| {
+        InstallerError::Validation(format!("invalid sfdisk -J output for {dev_path}: {e}"))
+    })?;
+    let pt = parsed.get("partitiontable").unwrap_or(&serde_json::Value::Null);
+    let label = pt.get("label").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    let sector_size = pt.get("sectorsize").and_then(|v| v.as_u64()).unwrap_or(512).max(512);
+    let first_lba = pt.get("firstlba").and_then(|v| v.as_u64()).unwrap_or(2048);
+    let last_lba = pt.get("lastlba").and_then(|v| v.as_u64()).unwrap_or(0);
+
+    let mut partitions = Vec::new();
+    let mut raw_spans = Vec::new();
+    let mut detected_esp = None;
+    let mut windows_detected = false;
+
+    if let Some(arr) = pt.get("partitions").and_then(|v| v.as_array()) {
+        for (idx, p) in arr.iter().enumerate() {
+            let p_path = p.get("node").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if p_path.is_empty() {
+                continue;
+            }
+            let start_sector = p.get("start").and_then(|v| v.as_u64()).unwrap_or(0);
+            let size_sectors = p.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+            let part_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let number = split_partition_path(&p_path).map(|(_, n)| n).unwrap_or((idx + 1) as u32);
+            let (fstype, fs_label, uuid) = read_blkid_kv(&p_path);
+            let (is_esp, is_protected_os) = is_protected_partition_type(&part_type);
+            let mounted = !partition_mountpoints(&p_path, proc_mounts_path).is_empty();
+
+            if detected_esp.is_none() && is_esp && fstype.eq_ignore_ascii_case("vfat") {
+                detected_esp = Some(p_path.clone());
+            }
+            if fstype.eq_ignore_ascii_case("ntfs")
+                || part_type.eq_ignore_ascii_case(GPT_MSR_GUID)
+                || part_type.eq_ignore_ascii_case(GPT_WINRE_GUID)
+            {
+                windows_detected = true;
+            }
+            raw_spans.push((start_sector, size_sectors));
+            partitions.push(PartitionInfo {
+                path: p_path,
+                number,
+                start_sector,
+                size_sectors,
+                size_bytes: size_sectors.saturating_mul(sector_size),
+                part_type,
+                name,
+                fstype,
+                label: fs_label,
+                uuid,
+                is_esp,
+                is_protected_os,
+                mounted,
+            });
+        }
+    }
+
+    let (free_start, free_end, free_bytes) = if label.eq_ignore_ascii_case("gpt") {
+        if let Some((s, e)) = find_largest_free_gap(first_lba, last_lba, &raw_spans, sector_size) {
+            (s, e, (e - s + 1).saturating_mul(sector_size))
+        } else {
+            (0, 0, 0)
+        }
+    } else {
+        (0, 0, 0)
+    };
+
+    Ok(DiskInspection {
+        device: info.path,
+        serial: info.serial,
+        size_bytes: info.size_bytes,
+        label,
+        sector_size,
+        first_lba,
+        last_lba,
+        partitions,
+        largest_free_start_sector: free_start,
+        largest_free_end_sector: free_end,
+        largest_free_bytes: free_bytes,
+        detected_esp,
+        windows_detected,
+    })
+}
+
+pub fn validate_dualboot_layout(
+    ins: &DiskInspection,
+    req: &InstallRequest,
+    esp: &PartitionInfo,
+) -> Result<()> {
+    if !ins.label.eq_ignore_ascii_case("gpt") {
+        return Err(InstallerError::SafetyViolation(format!(
+            "{:?} mode requires a GPT disk (found partition table {:?})",
+            req.mode, ins.label
+        )));
+    }
+    if !esp.is_esp || !esp.fstype.eq_ignore_ascii_case("vfat") {
+        return Err(InstallerError::SafetyViolation(format!(
+            "selected ESP {} must be a FAT32 EFI System Partition (type={}, fstype={})",
+            esp.path, esp.part_type, esp.fstype
+        )));
+    }
+    if esp.mounted {
+        return Err(InstallerError::SafetyViolation(format!(
+            "selected ESP {} is currently mounted; unmount it first",
+            esp.path
+        )));
+    }
+    match req.mode {
+        InstallMode::WipeDisk => Ok(()),
+        InstallMode::Alongside => {
+            if req.boot_mib < 256 {
+                return Err(InstallerError::Validation("boot_mib must be at least 256 MiB".into()));
+            }
+            let min_free = (req.boot_mib + ALONGSIDE_MIN_FREE_MIB) * 1024 * 1024;
+            if ins.largest_free_bytes < min_free {
+                return Err(InstallerError::SafetyViolation(format!(
+                    "insufficient contiguous unallocated free space on {} ({} MiB free < {} MiB needed); shrink Windows C: in Disk Management first",
+                    ins.device,
+                    ins.largest_free_bytes / (1024 * 1024),
+                    min_free / (1024 * 1024)
+                )));
+            }
+            Ok(())
+        }
+        InstallMode::UsePartition => {
+            let root_path = req.root_partition.as_deref().ok_or_else(|| {
+                InstallerError::Validation("use-partition mode requires --root-partition".into())
+            })?;
+            if root_path == esp.path {
+                return Err(InstallerError::SafetyViolation(
+                    "root partition cannot be the same as ESP partition".into(),
+                ));
+            }
+            let root_p = ins
+                .partitions
+                .iter()
+                .find(|p| p.path == root_path)
+                .ok_or_else(|| {
+                    InstallerError::SafetyViolation(format!(
+                        "root partition {root_path} does not exist on target disk {}",
+                        ins.device
+                    ))
+                })?;
+            if root_p.mounted {
+                return Err(InstallerError::SafetyViolation(format!(
+                    "refusing mounted root partition {}",
+                    root_p.path
+                )));
+            }
+            if root_p.is_protected_os {
+                return Err(InstallerError::SafetyViolation(format!(
+                    "refusing protected OS/EFI/Recovery partition {} (type={})",
+                    root_p.path, root_p.part_type
+                )));
+            }
+            if root_p.size_bytes < USE_PART_MIN_ROOT_BYTES {
+                return Err(InstallerError::Validation(format!(
+                    "target root partition {} too small ({} GiB < 12 GiB minimum)",
+                    root_p.path,
+                    root_p.size_bytes / (1024 * 1024 * 1024)
+                )));
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Fail-closed verification that the probed block device matches the explicitly requested identity.
 pub fn verify_target_safety(info: &BlockDeviceInfo, req: &InstallRequest) -> Result<()> {
-    if info.mounted {
+    if req.mode == InstallMode::WipeDisk && info.mounted {
         return Err(InstallerError::SafetyViolation(format!(
             "refusing mounted target device {} (mounts: {:?})",
             info.path, info.mountpoints
@@ -216,12 +705,14 @@ pub fn verify_target_safety(info: &BlockDeviceInfo, req: &InstallRequest) -> Res
             info.path, req.expect_size_bytes, info.size_bytes
         )));
     }
-    let min_bytes = (req.esp_mib + 4096) * 1024 * 1024;
-    if info.size_bytes < min_bytes {
-        return Err(InstallerError::Validation(format!(
-            "target device too small ({} bytes < minimum {} bytes)",
-            info.size_bytes, min_bytes
-        )));
+    if req.mode == InstallMode::WipeDisk {
+        let min_bytes = (req.esp_mib + 4096) * 1024 * 1024;
+        if info.size_bytes < min_bytes {
+            return Err(InstallerError::Validation(format!(
+                "target device too small ({} bytes < minimum {} bytes)",
+                info.size_bytes, min_bytes
+            )));
+        }
     }
     if req.luks_passphrase.len() < 8 {
         return Err(InstallerError::Validation(
@@ -233,6 +724,23 @@ pub fn verify_target_safety(info: &BlockDeviceInfo, req: &InstallRequest) -> Res
     }
     if req.username.is_empty() || !req.username.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-') {
         return Err(InstallerError::Validation(format!("invalid username: {:?}", req.username)));
+    }
+    if req.timezone.is_empty()
+        || req.timezone.starts_with('/')
+        || req.timezone.contains("..")
+        || req.timezone.contains('\n')
+        || req.timezone.contains('\r')
+    {
+        return Err(InstallerError::Validation(format!("invalid timezone: {:?}", req.timezone)));
+    }
+    if req.locale.is_empty() || req.locale.contains('\n') || req.locale.contains('\r') {
+        return Err(InstallerError::Validation(format!("invalid locale: {:?}", req.locale)));
+    }
+    if req.user_password.contains('\n') || req.user_password.contains('\r') || req.user_password.contains('\0') {
+        return Err(InstallerError::Validation("invalid user_password characters".into()));
+    }
+    if req.root_password.contains('\n') || req.root_password.contains('\r') || req.root_password.contains('\0') {
+        return Err(InstallerError::Validation("invalid root_password characters".into()));
     }
     Ok(())
 }
@@ -302,6 +810,37 @@ pub fn discover_kernel_release(boot_dir: &Path) -> Result<String> {
     })
 }
 
+fn lookup_esp_partition(
+    req: &InstallRequest,
+    ins: &DiskInspection,
+    sys_block_root: &Path,
+    proc_mounts_path: &Path,
+) -> Result<PartitionInfo> {
+    let esp_path = req
+        .esp_partition
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| ins.detected_esp.clone())
+        .ok_or_else(|| {
+            InstallerError::Validation(
+                "no EFI System Partition (ESP) specified or detected on target disk".into(),
+            )
+        })?;
+    if let Some(found) = ins.partitions.iter().find(|p| p.path == esp_path) {
+        return Ok(found.clone());
+    }
+    let (esp_disk, _) = split_partition_path(&esp_path)?;
+    let esp_ins = inspect_disk(&esp_disk, sys_block_root, proc_mounts_path)?;
+    esp_ins
+        .partitions
+        .into_iter()
+        .find(|p| p.path == esp_path)
+        .ok_or_else(|| {
+            InstallerError::SafetyViolation(format!("specified ESP partition {esp_path} not found"))
+        })
+}
+
 pub fn build_install_plan(
     req: &InstallRequest,
     sys_block_root: &Path,
@@ -315,28 +854,14 @@ pub fn build_install_plan(
             req.pubkey_path.display()
         )));
     }
-    let pkgs = discover_fur_packages(&req.packages_dir)?;
-    let pkg_names: Vec<String> = pkgs
-        .iter()
-        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()))
-        .collect();
 
-    Ok(InstallPlan {
-        schema_version: 1,
-        generated_at_utc: Utc::now(),
-        target_device: info.path,
-        verified_serial: info.serial,
-        verified_size_bytes: info.size_bytes,
-        hostname: req.hostname.clone(),
-        username: req.username.clone(),
-        timezone: req.timezone.clone(),
-        locale: req.locale.clone(),
-        esp_mib: req.esp_mib,
-        partitions: vec![
+    let mut resolved_esp = req.esp_partition.clone();
+    let partitions = match req.mode {
+        InstallMode::WipeDisk => vec![
             PartitionSpec {
                 index: 1,
                 label: "FURRBYTEESP".to_string(),
-                gpt_type: "C12A7328-F81F-11D2-BA4B-00A0C93EC93B".to_string(),
+                gpt_type: GPT_ESP_GUID.to_string(),
                 filesystem: "vfat (FAT32)".to_string(),
                 size_mib: Some(req.esp_mib),
             },
@@ -348,6 +873,85 @@ pub fn build_install_plan(
                 size_mib: None,
             },
         ],
+        InstallMode::Alongside => {
+            let ins = inspect_disk(&req.target_device, sys_block_root, proc_mounts_path)?;
+            let esp = lookup_esp_partition(req, &ins, sys_block_root, proc_mounts_path)?;
+            validate_dualboot_layout(&ins, req, &esp)?;
+            resolved_esp = Some(esp.path.clone());
+            let next_idx = ins.partitions.iter().map(|p| p.number).max().unwrap_or(0) + 1;
+            let free_mib = ins.largest_free_bytes / (1024 * 1024);
+            vec![
+                PartitionSpec {
+                    index: esp.number,
+                    label: format!("Existing ESP ({})", esp.path),
+                    gpt_type: GPT_ESP_GUID.to_string(),
+                    filesystem: "vfat (shared read/write, NOT formatted)".to_string(),
+                    size_mib: Some(esp.size_bytes / (1024 * 1024)),
+                },
+                PartitionSpec {
+                    index: next_idx,
+                    label: "FURRBYTEBOOT".to_string(),
+                    gpt_type: "0FC63DAF-8483-4772-8E79-3D69D8477DE4".to_string(),
+                    filesystem: "ext4 (/boot)".to_string(),
+                    size_mib: Some(req.boot_mib),
+                },
+                PartitionSpec {
+                    index: next_idx + 1,
+                    label: "FURRBYTE_LUKS".to_string(),
+                    gpt_type: "0FC63DAF-8483-4772-8E79-3D69D8477DE4".to_string(),
+                    filesystem: "LUKS2 -> Btrfs".to_string(),
+                    size_mib: Some(free_mib.saturating_sub(req.boot_mib)),
+                },
+            ]
+        }
+        InstallMode::UsePartition => {
+            let ins = inspect_disk(&req.target_device, sys_block_root, proc_mounts_path)?;
+            let esp = lookup_esp_partition(req, &ins, sys_block_root, proc_mounts_path)?;
+            validate_dualboot_layout(&ins, req, &esp)?;
+            resolved_esp = Some(esp.path.clone());
+            let root_path = req.root_partition.as_deref().unwrap();
+            let root_p = ins.partitions.iter().find(|p| p.path == root_path).unwrap();
+            vec![
+                PartitionSpec {
+                    index: esp.number,
+                    label: format!("Existing ESP ({})", esp.path),
+                    gpt_type: GPT_ESP_GUID.to_string(),
+                    filesystem: "vfat (shared read/write, NOT formatted)".to_string(),
+                    size_mib: Some(esp.size_bytes / (1024 * 1024)),
+                },
+                PartitionSpec {
+                    index: root_p.number,
+                    label: format!("Target Partition ({})", root_p.path),
+                    gpt_type: root_p.part_type.clone(),
+                    filesystem: "LUKS2 -> Btrfs".to_string(),
+                    size_mib: Some(root_p.size_bytes / (1024 * 1024)),
+                },
+            ]
+        }
+    };
+
+    let pkgs = discover_fur_packages(&req.packages_dir)?;
+    let pkg_names: Vec<String> = pkgs
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()))
+        .collect();
+
+    Ok(InstallPlan {
+        schema_version: 1,
+        generated_at_utc: Utc::now(),
+        mode: req.mode,
+        target_device: info.path,
+        verified_serial: info.serial,
+        verified_size_bytes: info.size_bytes,
+        esp_partition: resolved_esp,
+        root_partition: req.root_partition.clone(),
+        boot_mib: req.boot_mib,
+        hostname: req.hostname.clone(),
+        username: req.username.clone(),
+        timezone: req.timezone.clone(),
+        locale: req.locale.clone(),
+        esp_mib: req.esp_mib,
+        partitions,
         btrfs_subvolumes: default_btrfs_subvolumes(),
         packages_count: pkg_names.len(),
         packages: pkg_names,
@@ -356,13 +960,20 @@ pub fn build_install_plan(
 }
 
 pub fn render_fstab(esp_uuid: &str, btrfs_uuid: &str) -> String {
+    render_fstab_with_boot(esp_uuid, btrfs_uuid, None)
+}
+
+pub fn render_fstab_with_boot(esp_uuid: &str, btrfs_uuid: &str, boot_uuid: Option<&str>) -> String {
+    let boot_line = boot_uuid
+        .map(|u| format!("UUID={u} /boot ext4 defaults,noatime,x-systemd.device-timeout=5s 0 2\n"))
+        .unwrap_or_default();
     format!(
         "# /etc/fstab generated by furrbyte-installer (LUKS2 /dev/mapper/furrbyte_root -> btrfs UUID={btrfs_uuid})\n\
          /dev/dm-0 / btrfs subvol=@,compress=zstd:1,noatime 0 0\n\
          /dev/dm-0 /home btrfs subvol=@home,compress=zstd:1,noatime,x-systemd.device-timeout=5s,nofail 0 0\n\
          /dev/dm-0 /var/log btrfs subvol=@var-log,compress=zstd:1,noatime,x-systemd.device-timeout=5s,nofail 0 0\n\
          /dev/dm-0 /.snapshots btrfs subvol=@snapshots,compress=zstd:1,noatime,x-systemd.device-timeout=5s,nofail 0 0\n\
-         UUID={esp_uuid} /boot/efi vfat umask=0077,shortname=winnt,x-systemd.device-timeout=5s,nofail 0 2\n"
+         {boot_line}UUID={esp_uuid} /boot/efi vfat umask=0077,shortname=winnt,x-systemd.device-timeout=5s,nofail 0 2\n"
     )
 }
 
@@ -371,21 +982,49 @@ pub fn render_crypttab(luks_uuid: &str) -> String {
 }
 
 pub fn render_grub_cfg(luks_uuid: &str, kernel_rel: &str, has_initramfs: bool) -> String {
+    render_grub_cfg_for_mode(luks_uuid, kernel_rel, has_initramfs, None, "/boot", None)
+}
+
+pub fn render_grub_cfg_for_mode(
+    luks_uuid: &str,
+    kernel_rel: &str,
+    has_initramfs: bool,
+    boot_search_uuid: Option<&str>,
+    boot_prefix: &str,
+    esp_windows_uuid: Option<&str>,
+) -> String {
+    let search_line = match boot_search_uuid {
+        Some(u) => format!("    search --no-floppy --fs-uuid --set=root {u}\n"),
+        None => "    search --no-floppy --label FURRBYTEESP --set=root\n".to_string(),
+    };
+    let kpath = format!("{boot_prefix}/vmlinuz-{kernel_rel}");
+    let ipath = format!("{boot_prefix}/initramfs-{kernel_rel}.img");
     let initrd_line = if has_initramfs {
-        format!("    initrd /boot/initramfs-{kernel_rel}.img\n")
+        format!("    initrd {ipath}\n")
     } else {
         String::new()
     };
+    let timeout = if esp_windows_uuid.is_some() { 5 } else { 2 };
+    let win_entry = esp_windows_uuid
+        .map(|u| {
+            format!(
+                "\nmenuentry \"Windows Boot Manager\" {{\n\
+                 \x20   search --no-floppy --fs-uuid --set=root {u}\n\
+                 \x20   chainloader /EFI/Microsoft/Boot/bootmgfw.efi\n\
+                 }}\n"
+            )
+        })
+        .unwrap_or_default();
     format!(
         "set default=0\n\
-         set timeout=2\n\
+         set timeout={timeout}\n\
          serial --unit=0 --speed=115200\n\
          terminal_input serial console\n\
          terminal_output serial console\n\n\
          menuentry \"Furrbyte Linux ({kernel_rel})\" {{\n\
-             search --no-floppy --label FURRBYTEESP --set=root\n\
-             linux /boot/vmlinuz-{kernel_rel} rd.luks.uuid={luks_uuid} root=/dev/mapper/furrbyte_root rootfstype=btrfs rootflags=subvol=@ rw rootwait console=tty0 console=ttyS0,115200n8 lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n\
-         {initrd_line}}}\n"
+         {search_line}\
+         \x20   linux {kpath} rd.luks.uuid={luks_uuid} root=/dev/mapper/furrbyte_root rootfstype=btrfs rootflags=subvol=@ rw rootwait console=ttyS0,115200n8 console=tty0 lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n\
+         {initrd_line}}}{win_entry}"
     )
 }
 
@@ -421,6 +1060,31 @@ fn run_cmd(prog: &str, args: &[&str], stdin_data: Option<&[u8]>) -> Result<Strin
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+fn check_esp_free_bytes(esp_part: &str, min_free_bytes: u64) -> Result<()> {
+    let chk = Path::new("/mnt/furrbyte-esp-check");
+    fs::create_dir_all(chk)?;
+    run_cmd("mount", &["-o", "ro", esp_part, chk.to_str().unwrap()], None)?;
+    let res = (|| -> Result<()> {
+        let out = run_cmd("df", &["-B1", "--output=avail", chk.to_str().unwrap()], None)?;
+        let avail: u64 = out
+            .lines()
+            .last()
+            .and_then(|l| l.trim().parse().ok())
+            .ok_or_else(|| InstallerError::Validation(format!("cannot determine free bytes on {esp_part}: {out}")))?;
+        if avail < min_free_bytes {
+            return Err(InstallerError::SafetyViolation(format!(
+                "existing ESP {esp_part} has only {} MiB free (< {} MiB required for use-partition mode); use alongside free-space mode instead",
+                avail / (1024 * 1024),
+                min_free_bytes / (1024 * 1024)
+            )));
+        }
+        Ok(())
+    })();
+    let _ = run_cmd("umount", &[chk.to_str().unwrap()], None);
+    let _ = fs::remove_dir(chk);
+    res
+}
+
 pub fn execute_install(
     req: &InstallRequest,
     sys_block_root: &Path,
@@ -432,12 +1096,14 @@ pub fn execute_install(
         return Ok(InstallReport {
             schema_version: 1,
             completed_at_utc: Utc::now(),
+            mode: req.mode,
             dry_run: true,
             status: "DRY_RUN_VALIDATED".to_string(),
             target_device: plan.target_device,
             verified_serial: plan.verified_serial,
             verified_size_bytes: plan.verified_size_bytes,
             esp_uuid: None,
+            boot_uuid: None,
             luks_uuid: None,
             btrfs_uuid: None,
             installed_packages: plan.packages_count,
@@ -467,26 +1133,110 @@ pub fn execute_install(
 
     let mut steps = Vec::new();
     let dev = &plan.target_device;
-    let p1 = partition_path(dev, 1);
-    let p2 = partition_path(dev, 2);
+    let esp_part: String;
+    let boot_part: Option<String>;
+    let luks_part: String;
+    let esp_uuid: String;
+    let mut boot_uuid: Option<String> = None;
 
-    // 1. GPT partitioning: ESP + LUKS2 root
-    let sfdisk_script = format!(
-        "label: gpt\n\
-         size={}M, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI System\"\n\
-         type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"Furrbyte LUKS2\"\n",
-        req.esp_mib
-    );
-    run_cmd("sfdisk", &["--wipe", "always", dev], Some(sfdisk_script.as_bytes()))?;
-    let _ = run_cmd("udevadm", &["settle"], None);
-    steps.push("partitioned_gpt_esp_and_luks2".to_string());
+    match req.mode {
+        InstallMode::WipeDisk => {
+            let p1 = partition_path(dev, 1);
+            let p2 = partition_path(dev, 2);
+            emit_progress(5, "Partitioning target disk (GPT + ESP + LUKS2)...");
+            let sfdisk_script = format!(
+                "label: gpt\n\
+                 size={}M, type={GPT_ESP_GUID}, name=\"EFI System\"\n\
+                 type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"Furrbyte LUKS2\"\n",
+                req.esp_mib
+            );
+            run_cmd("sfdisk", &["--wipe", "always", dev], Some(sfdisk_script.as_bytes()))?;
+            let _ = run_cmd("udevadm", &["settle"], None);
+            steps.push("partitioned_gpt_esp_and_luks2".to_string());
 
-    // 2. Format ESP FAT32
-    run_cmd("mkfs.vfat", &["-F", "32", "-n", "FURRBYTEESP", &p1], None)?;
-    let esp_uuid = run_cmd("blkid", &["-s", "UUID", "-o", "value", &p1], None)?;
-    steps.push(format!("formatted_esp_fat32:{esp_uuid}"));
+            emit_progress(15, "Formatting EFI System Partition (FAT32)...");
+            run_cmd("mkfs.vfat", &["-F", "32", "-n", "FURRBYTEESP", &p1], None)?;
+            esp_uuid = run_cmd("blkid", &["-s", "UUID", "-o", "value", &p1], None)?;
+            steps.push(format!("formatted_esp_fat32:{esp_uuid}"));
+            esp_part = p1;
+            boot_part = None;
+            luks_part = p2;
+        }
+        InstallMode::Alongside => {
+            let ins = inspect_disk(dev, sys_block_root, proc_mounts_path)?;
+            let esp_info = lookup_esp_partition(req, &ins, sys_block_root, proc_mounts_path)?;
+            validate_dualboot_layout(&ins, req, &esp_info)?;
+            let sector_sz = ins.sector_size.max(512);
+            let align = ((1024 * 1024) / sector_sz).max(1);
+            let boot_start = ins.largest_free_start_sector;
+            let boot_sectors = (((req.boot_mib * 1024 * 1024) / sector_sz) / align) * align;
+            let luks_start = boot_start + boot_sectors;
+            let luks_sectors = ((ins.largest_free_end_sector + 1 - luks_start) / align) * align;
+
+            emit_progress(5, "Adding Furrbyte Boot + LUKS2 partitions in unallocated space...");
+            let append_script = format!(
+                "start={boot_start}, size={boot_sectors}, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"Furrbyte Boot\"\n\
+                 start={luks_start}, size={luks_sectors}, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"Furrbyte LUKS2\"\n"
+            );
+            run_cmd("sfdisk", &["--append", "--no-reread", dev], Some(append_script.as_bytes()))?;
+            let _ = run_cmd("partx", &["-u", dev], None);
+            let _ = run_cmd("udevadm", &["settle"], None);
+
+            let ins_after = inspect_disk(dev, sys_block_root, proc_mounts_path)?;
+            let b_node = ins_after
+                .partitions
+                .iter()
+                .find(|p| p.start_sector == boot_start)
+                .map(|p| p.path.clone())
+                .ok_or_else(|| InstallerError::Validation("failed to locate new Furrbyte Boot partition".into()))?;
+            let l_node = ins_after
+                .partitions
+                .iter()
+                .find(|p| p.start_sector == luks_start)
+                .map(|p| p.path.clone())
+                .ok_or_else(|| InstallerError::Validation("failed to locate new Furrbyte LUKS2 partition".into()))?;
+            for node in [&b_node, &l_node] {
+                for _ in 0..25 {
+                    if Path::new(node).exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+            steps.push(format!("appended_alongside_partitions:{b_node},{l_node}"));
+
+            emit_progress(15, "Formatting /boot (ext4) without touching Windows partitions...");
+            let mkfs_ext4 = if Path::new("/usr/sbin/mkfs.ext4").exists() {
+                "/usr/sbin/mkfs.ext4"
+            } else {
+                "mkfs.ext4"
+            };
+            run_cmd(mkfs_ext4, &["-F", "-L", "FURRBYTEBOOT", &b_node], None)?;
+            let bu = run_cmd("blkid", &["-s", "UUID", "-o", "value", &b_node], None)?;
+            boot_uuid = Some(bu.clone());
+            esp_uuid = run_cmd("blkid", &["-s", "UUID", "-o", "value", &esp_info.path], None)?;
+            steps.push(format!("formatted_boot_ext4:{bu};reused_esp:{esp_uuid}"));
+            esp_part = esp_info.path;
+            boot_part = Some(b_node);
+            luks_part = l_node;
+        }
+        InstallMode::UsePartition => {
+            let ins = inspect_disk(dev, sys_block_root, proc_mounts_path)?;
+            let esp_info = lookup_esp_partition(req, &ins, sys_block_root, proc_mounts_path)?;
+            validate_dualboot_layout(&ins, req, &esp_info)?;
+            let root_path = req.root_partition.clone().unwrap();
+            emit_progress(5, "Validating existing ESP free space before formatting partition...");
+            check_esp_free_bytes(&esp_info.path, USE_PART_MIN_ESP_FREE_BYTES)?;
+            esp_uuid = run_cmd("blkid", &["-s", "UUID", "-o", "value", &esp_info.path], None)?;
+            steps.push(format!("validated_existing_esp:{esp_uuid};target_part:{root_path}"));
+            esp_part = esp_info.path;
+            boot_part = None;
+            luks_part = root_path;
+        }
+    }
 
     // 3. LUKS2 format + open
+    emit_progress(25, "Encrypting root partition (LUKS2)...");
     run_cmd(
         "cryptsetup",
         &[
@@ -498,15 +1248,15 @@ pub fn execute_install(
             "--pbkdf-force-iterations",
             "10000",
             "--batch-mode",
-            &p2,
+            &luks_part,
             "-",
         ],
         Some(req.luks_passphrase.as_bytes()),
     )?;
-    let luks_uuid = run_cmd("cryptsetup", &["luksUUID", &p2], None)?;
+    let luks_uuid = run_cmd("cryptsetup", &["luksUUID", &luks_part], None)?;
     run_cmd(
         "cryptsetup",
-        &["open", &p2, "furrbyte_root", "-"],
+        &["open", &luks_part, "furrbyte_root", "-"],
         Some(req.luks_passphrase.as_bytes()),
     )?;
     steps.push(format!("formatted_and_opened_luks2:{luks_uuid}"));
@@ -517,6 +1267,7 @@ pub fn execute_install(
 
     let install_res = (|| -> Result<(String, usize)> {
         // 4. Format Btrfs & create subvolumes
+        emit_progress(35, "Formatting encrypted volume (Btrfs + subvolumes)...");
         run_cmd("mkfs.btrfs", &["-f", "-L", "FURRBYTE_BTRFS", mapper_dev], None)?;
         let btrfs_uuid = run_cmd("blkid", &["-s", "UUID", "-o", "value", mapper_dev], None)?;
         run_cmd("mount", &[mapper_dev, target_mnt.to_str().unwrap()], None)?;
@@ -527,20 +1278,25 @@ pub fn execute_install(
         run_cmd("umount", &[target_mnt.to_str().unwrap()], None)?;
         steps.push(format!("created_btrfs_subvolumes:{btrfs_uuid}"));
 
-        // 5. Mount @, @home, @var-log, @snapshots, and ESP
+        // 5. Mount @, optional /boot ext4, @home, @var-log, @snapshots, and ESP
         run_cmd("mount", &["-o", "subvol=@,compress=zstd:1,noatime", mapper_dev, target_mnt.to_str().unwrap()], None)?;
-        for dir in ["home", "var/log", ".snapshots", "boot/efi"] {
+        for dir in ["home", "var/log", ".snapshots", "boot"] {
             fs::create_dir_all(target_mnt.join(dir))?;
         }
+        if let Some(ref bpart) = boot_part {
+            run_cmd("mount", &[bpart.as_str(), target_mnt.join("boot").to_str().unwrap()], None)?;
+        }
+        fs::create_dir_all(target_mnt.join("boot/efi"))?;
         run_cmd("mount", &["-o", "subvol=@home,compress=zstd:1,noatime", mapper_dev, target_mnt.join("home").to_str().unwrap()], None)?;
         run_cmd("mount", &["-o", "subvol=@var-log,compress=zstd:1,noatime", mapper_dev, target_mnt.join("var/log").to_str().unwrap()], None)?;
         run_cmd("mount", &["-o", "subvol=@snapshots,compress=zstd:1,noatime", mapper_dev, target_mnt.join(".snapshots").to_str().unwrap()], None)?;
-        run_cmd("mount", &[&p1, target_mnt.join("boot/efi").to_str().unwrap()], None)?;
+        run_cmd("mount", &[&esp_part, target_mnt.join("boot/efi").to_str().unwrap()], None)?;
         steps.push("mounted_target_subvolumes_and_esp".to_string());
 
         // 6. Install all verified .fur packages via furpkg
         // Keep privileged setuid/setgid packages strictly isolated to the audited allowlist.
         let pkgs = discover_fur_packages(&req.packages_dir)?;
+        emit_progress(45, &format!("Installing {} signed .fur packages...", pkgs.len()));
         run_cmd("furpkg", &["init", "--root", target_mnt.to_str().unwrap()], None)?;
         let priv_prefixes = ["dbus-", "shadow-", "util-linux-", "polkit-", "linux-pam-"];
         let mut normal_pkgs: Vec<&PathBuf> = Vec::new();
@@ -584,23 +1340,35 @@ pub fn execute_install(
         }
         steps.push(format!("installed_fur_packages:{}", pkgs.len()));
 
-        // 7. System identity, permissions, fstab, crypttab, udev dm rule, bootloader on ESP
+        // 7. System identity, timezone, locale, permissions, fstab, crypttab, udev dm rule, bootloader on ESP
+        emit_progress(80, "Configuring system identity, timezone, users and encryption...");
         fs::create_dir_all(target_mnt.join("etc/udev/rules.d"))?;
         fs::write(
             target_mnt.join("etc/udev/rules.d/99-furrbyte-dm.rules"),
             "# Ensure dm-crypt root opened from minimal initramfs is immediately visible to systemd\n\
              KERNEL==\"dm-[0-9]*\", ENV{SYSTEMD_READY}=\"1\", TAG+=\"systemd\"\n",
         )?;
-        fs::write(target_mnt.join("etc/fstab"), render_fstab(&esp_uuid, &btrfs_uuid))?;
+        fs::write(target_mnt.join("etc/fstab"), render_fstab_with_boot(&esp_uuid, &btrfs_uuid, boot_uuid.as_deref()))?;
         fs::write(target_mnt.join("etc/crypttab"), render_crypttab(&luks_uuid))?;
         fs::write(target_mnt.join("etc/hostname"), format!("{}\n", req.hostname))?;
+        fs::write(target_mnt.join("etc/locale.conf"), format!("LANG={}\n", req.locale))?;
+        let zone_src = target_mnt.join("usr/share/zoneinfo").join(&req.timezone);
+        if zone_src.is_file() {
+            let localtime = target_mnt.join("etc/localtime");
+            let _ = fs::remove_file(&localtime);
+            let _ = run_cmd(
+                "ln",
+                &["-sfn", &format!("../usr/share/zoneinfo/{}", req.timezone), localtime.to_str().unwrap()],
+                None,
+            );
+        }
         if target_mnt.join("usr/lib/os-release").is_file() {
             let os_release = target_mnt.join("etc/os-release");
             run_cmd("ln", &["-sfn", "../usr/lib/os-release", os_release.to_str().unwrap()], None)?;
         }
         // Empty machine-id so installed OS generates unique identity on first boot
         fs::write(target_mnt.join("etc/machine-id"), "")?;
-        // Apply requested primary user (add to wheel for Polkit admin auth) and passwords
+        // Apply requested primary user (add to desktop/hardware groups) and passwords
         let root_str = target_mnt.to_str().unwrap();
         if run_cmd("chroot", &[root_str, "/usr/bin/getent", "passwd", &req.username], None).is_err() {
             run_cmd(
@@ -609,8 +1377,10 @@ pub fn execute_install(
                 None,
             )?;
         }
-        if run_cmd("chroot", &[root_str, "/usr/bin/getent", "group", "wheel"], None).is_ok() {
-            let _ = run_cmd("chroot", &[root_str, "/usr/sbin/usermod", "-aG", "wheel", &req.username], None);
+        for grp in ["wheel", "audio", "video", "input"] {
+            if run_cmd("chroot", &[root_str, "/usr/bin/getent", "group", grp], None).is_ok() {
+                let _ = run_cmd("chroot", &[root_str, "/usr/sbin/usermod", "-aG", grp, &req.username], None);
+            }
         }
         let pw_payload = format!("root:{}\n{}:{}\n", req.root_password, req.username, req.user_password);
         let _ = run_cmd(
@@ -648,49 +1418,185 @@ pub fn execute_install(
             }
         }
 
-        // Copy kernel + initramfs to ESP /boot so GRUB can load them before LUKS2 unlock
-        let esp_boot = target_mnt.join("boot/efi/boot");
-        let esp_grub = target_mnt.join("boot/efi/boot/grub");
+        // Copy kernel + initramfs and configure UEFI GRUB bootloader
+        emit_progress(90, "Installing GRUB UEFI bootloader & initramfs...");
         let esp_efi_boot = target_mnt.join("boot/efi/EFI/BOOT");
         let esp_efi_fb = target_mnt.join("boot/efi/EFI/furrbyte");
-        fs::create_dir_all(&esp_boot)?;
-        fs::create_dir_all(&esp_grub)?;
         fs::create_dir_all(&esp_efi_boot)?;
         fs::create_dir_all(&esp_efi_fb)?;
+        fs::create_dir_all(target_mnt.join("boot/grub"))?;
 
         let kernel_rel = discover_kernel_release(&target_mnt.join("boot"))?;
         let vmlinuz_src = target_mnt.join(format!("boot/vmlinuz-{kernel_rel}"));
-        fs::copy(&vmlinuz_src, esp_boot.join(format!("vmlinuz-{kernel_rel}")))?;
-        fs::copy(initramfs, esp_boot.join(format!("initramfs-{kernel_rel}.img")))?;
-        let grub_cfg = render_grub_cfg(&luks_uuid, &kernel_rel, true);
-        fs::write(esp_grub.join("grub.cfg"), &grub_cfg)?;
-        fs::write(target_mnt.join("boot/grub/grub.cfg"), &grub_cfg)?;
+        let win_bootmgfw = target_mnt.join("boot/efi/EFI/Microsoft/Boot/bootmgfw.efi");
+        let win_esp_uuid = if win_bootmgfw.is_file() {
+            Some(esp_uuid.as_str())
+        } else {
+            None
+        };
 
-        // Build standalone UEFI GRUB binary embedding our exact LUKS2 grub.cfg
-        let _ = run_cmd(
-            "chroot",
-            &[
-                target_mnt.to_str().unwrap(),
-                "/usr/bin/grub-mkstandalone",
-                "-O",
-                "x86_64-efi",
-                "-o",
-                "/boot/efi/EFI/BOOT/BOOTX64.EFI",
-                "--modules=part_gpt ext2 btrfs fat iso9660 search search_label search_fs_uuid linux normal serial terminal terminfo configfile echo all_video efi_gop",
-                "boot/grub/grub.cfg=/boot/grub/grub.cfg",
-            ],
-            None,
-        )?;
-        fs::copy(esp_efi_boot.join("BOOTX64.EFI"), esp_efi_fb.join("grubx64.efi"))?;
+        let grub_modules = "part_gpt ext2 btrfs fat iso9660 search search_label search_fs_uuid linux normal chain serial terminal terminfo configfile echo all_video efi_gop";
+        match req.mode {
+            InstallMode::WipeDisk => {
+                let esp_boot = target_mnt.join("boot/efi/boot");
+                let esp_grub = target_mnt.join("boot/efi/boot/grub");
+                fs::create_dir_all(&esp_boot)?;
+                fs::create_dir_all(&esp_grub)?;
+                fs::copy(&vmlinuz_src, esp_boot.join(format!("vmlinuz-{kernel_rel}")))?;
+                fs::copy(initramfs, esp_boot.join(format!("initramfs-{kernel_rel}.img")))?;
+                let grub_cfg = render_grub_cfg_for_mode(&luks_uuid, &kernel_rel, true, None, "/boot", win_esp_uuid);
+                fs::write(esp_grub.join("grub.cfg"), &grub_cfg)?;
+                fs::write(target_mnt.join("boot/grub/grub.cfg"), &grub_cfg)?;
+
+                run_cmd(
+                    "chroot",
+                    &[
+                        root_str,
+                        "/usr/bin/grub-mkstandalone",
+                        "-O",
+                        "x86_64-efi",
+                        "-o",
+                        "/boot/efi/EFI/BOOT/BOOTX64.EFI",
+                        &format!("--modules={grub_modules}"),
+                        "boot/grub/grub.cfg=/boot/grub/grub.cfg",
+                    ],
+                    None,
+                )?;
+                fs::copy(esp_efi_boot.join("BOOTX64.EFI"), esp_efi_fb.join("grubx64.efi"))?;
+            }
+            InstallMode::Alongside => {
+                fs::copy(initramfs, target_mnt.join(format!("boot/initramfs-{kernel_rel}.img")))?;
+                let bu = boot_uuid.as_deref().ok_or_else(|| {
+                    InstallerError::Validation("missing /boot ext4 UUID in alongside mode".into())
+                })?;
+                let grub_cfg = render_grub_cfg_for_mode(&luks_uuid, &kernel_rel, true, Some(bu), "", win_esp_uuid);
+                fs::write(target_mnt.join("boot/grub/grub.cfg"), &grub_cfg)?;
+                fs::write(esp_efi_fb.join("grub.cfg"), &grub_cfg)?;
+
+                run_cmd(
+                    "chroot",
+                    &[
+                        root_str,
+                        "/usr/bin/grub-mkstandalone",
+                        "-O",
+                        "x86_64-efi",
+                        "-o",
+                        "/boot/efi/EFI/furrbyte/grubx64.efi",
+                        &format!("--modules={grub_modules}"),
+                        "boot/grub/grub.cfg=/boot/grub/grub.cfg",
+                    ],
+                    None,
+                )?;
+                if !esp_efi_boot.join("BOOTX64.EFI").exists() {
+                    fs::copy(esp_efi_fb.join("grubx64.efi"), esp_efi_boot.join("BOOTX64.EFI"))?;
+                }
+            }
+            InstallMode::UsePartition => {
+                fs::copy(initramfs, target_mnt.join(format!("boot/initramfs-{kernel_rel}.img")))?;
+                fs::copy(&vmlinuz_src, esp_efi_fb.join(format!("vmlinuz-{kernel_rel}")))?;
+                fs::copy(initramfs, esp_efi_fb.join(format!("initramfs-{kernel_rel}.img")))?;
+                let grub_cfg = render_grub_cfg_for_mode(&luks_uuid, &kernel_rel, true, Some(&esp_uuid), "/EFI/furrbyte", win_esp_uuid);
+                fs::write(target_mnt.join("boot/grub/grub.cfg"), &grub_cfg)?;
+                fs::write(esp_efi_fb.join("grub.cfg"), &grub_cfg)?;
+
+                run_cmd(
+                    "chroot",
+                    &[
+                        root_str,
+                        "/usr/bin/grub-mkstandalone",
+                        "-O",
+                        "x86_64-efi",
+                        "-o",
+                        "/boot/efi/EFI/furrbyte/grubx64.efi",
+                        &format!("--modules={grub_modules}"),
+                        "boot/grub/grub.cfg=/boot/grub/grub.cfg",
+                    ],
+                    None,
+                )?;
+                if !esp_efi_boot.join("BOOTX64.EFI").exists() {
+                    fs::copy(esp_efi_fb.join("grubx64.efi"), esp_efi_boot.join("BOOTX64.EFI"))?;
+                }
+            }
+        }
+
+        if Path::new("/sys/firmware/efi/efivars").is_dir() {
+            let (esp_disk, esp_part_num) = split_partition_path(&esp_part)
+                .unwrap_or_else(|_| (dev.clone(), 1));
+            let esp_part_str = esp_part_num.to_string();
+            for ebm in ["/usr/sbin/efibootmgr", "/usr/bin/efibootmgr"] {
+                if Path::new(ebm).is_file() {
+                    let _ = run_cmd(
+                        ebm,
+                        &[
+                            "--create",
+                            "--disk",
+                            &esp_disk,
+                            "--part",
+                            &esp_part_str,
+                            "--label",
+                            "Furrbyte Linux",
+                            "--loader",
+                            "\\EFI\\furrbyte\\grubx64.efi",
+                        ],
+                        None,
+                    );
+                    break;
+                }
+            }
+        }
         let _ = run_cmd("chmod", &["1777", target_mnt.join("tmp").to_str().unwrap(), target_mnt.join("var/tmp").to_str().unwrap()], None);
         let _ = run_cmd("chmod", &["0750", target_mnt.join("root").to_str().unwrap()], None);
         let _ = run_cmd("chmod", &["0600", target_mnt.join("etc/shadow").to_str().unwrap()], None);
-        let _ = run_cmd("chown", &["-R", "1000:1000", target_mnt.join("home/furuser").to_str().unwrap()], None);
+        let home_dir = target_mnt.join("home").join(&req.username);
+        if home_dir.is_dir() {
+            if let (Ok(uid), Ok(gid)) = (
+                run_cmd("chroot", &[root_str, "/usr/bin/id", "-u", &req.username], None),
+                run_cmd("chroot", &[root_str, "/usr/bin/id", "-g", &req.username], None),
+            ) {
+                let _ = run_cmd("chown", &["-R", &format!("{uid}:{gid}"), home_dir.to_str().unwrap()], None);
+            }
+        }
         run_cmd("chroot", &[target_mnt.to_str().unwrap(), "/usr/sbin/ldconfig"], None)?;
+        for depmod_rel in ["usr/sbin/depmod", "usr/bin/depmod"] {
+            if target_mnt.join(depmod_rel).symlink_metadata().is_ok() {
+                run_cmd("chroot", &[root_str, &format!("/{depmod_rel}"), "-a", &kernel_rel], None)?;
+                break;
+            }
+        }
+        if target_mnt.join("usr/bin/glib-compile-schemas").exists()
+            && target_mnt.join("usr/share/glib-2.0/schemas").is_dir()
+        {
+            run_cmd(
+                "chroot",
+                &[root_str, "/usr/bin/glib-compile-schemas", "/usr/share/glib-2.0/schemas"],
+                None,
+            )?;
+        }
+        if target_mnt.join("usr/bin/gtk-update-icon-cache").exists()
+            && target_mnt.join("usr/share/icons/hicolor/index.theme").is_file()
+        {
+            let _ = run_cmd(
+                "chroot",
+                &[root_str, "/usr/bin/gtk-update-icon-cache", "-f", "-t", "/usr/share/icons/hicolor"],
+                None,
+            );
+        }
         steps.push("configured_identity_fstab_crypttab_and_uefi_boot".to_string());
 
-        if target_mnt.join("usr/lib/systemd/system/sddm.service").is_file() {
-            let root = target_mnt.to_str().unwrap();
+        emit_progress(96, "Enabling desktop, networking, audio and security services...");
+        let sys_units = target_mnt.join("usr/lib/systemd/system");
+        for unit in [
+            "NetworkManager.service",
+            "bluetooth.service",
+            "furrbyte-apparmor.service",
+            "furrbyte-firewall.service",
+        ] {
+            if sys_units.join(unit).is_file() {
+                let _ = run_cmd("systemctl", &["--root", root_str, "enable", unit], None);
+            }
+        }
+        if sys_units.join("sddm.service").is_file() {
+            let root = root_str;
             for (user, home, home_flag) in [
                 ("sddm", "/var/lib/sddm", "--create-home"),
                 ("polkitd", "/", "--no-create-home"),
@@ -726,7 +1632,7 @@ pub fn execute_install(
     })();
 
     // Always clean up mounts and LUKS mapping
-    for sub in ["boot/efi", ".snapshots", "var/log", "home"] {
+    for sub in ["boot/efi", "boot", ".snapshots", "var/log", "home"] {
         let _ = run_cmd("umount", &[target_mnt.join(sub).to_str().unwrap()], None);
     }
     let _ = run_cmd("umount", &[target_mnt.to_str().unwrap()], None);
@@ -734,16 +1640,19 @@ pub fn execute_install(
 
     let (btrfs_uuid, pkg_count) = install_res?;
     steps.push("unmounted_and_closed_luks2_cleanly".to_string());
+    emit_progress(100, "Installation complete");
 
     Ok(InstallReport {
         schema_version: 1,
         completed_at_utc: Utc::now(),
+        mode: req.mode,
         dry_run: false,
         status: "INSTALLED_OK".to_string(),
         target_device: plan.target_device,
         verified_serial: plan.verified_serial,
         verified_size_bytes: plan.verified_size_bytes,
         esp_uuid: Some(esp_uuid),
+        boot_uuid,
         luks_uuid: Some(luks_uuid),
         btrfs_uuid: Some(btrfs_uuid),
         installed_packages: pkg_count,
@@ -777,6 +1686,10 @@ mod tests {
             target_device: "/dev/vdb".into(),
             expect_serial: "FURRBYTE-VM-TARGET-01".into(),
             expect_size_bytes: 20 * 1024 * 1024 * 1024,
+            mode: InstallMode::WipeDisk,
+            esp_partition: None,
+            root_partition: None,
+            boot_mib: 512,
             hostname: "furrbyte-alpha".into(),
             username: "furuser".into(),
             user_password: "furrbyte-user".into(),
@@ -848,10 +1761,53 @@ mod tests {
         assert!(fstab.contains("subvol=@home"));
         assert!(fstab.contains("/boot/efi"));
 
-        let grub = render_grub_cfg("luks-uuid-1", "6.18.10-furrbyte-alpha", true);
+        let grub = render_grub_cfg("luks-uuid-1", "6.18.66-furrbyte-alpha", true);
         assert!(grub.contains("rd.luks.uuid=luks-uuid-1"));
+        assert!(grub.contains("console=ttyS0,115200n8 console=tty0"));
         assert!(grub.contains("apparmor=1"));
-        assert!(grub.contains("initramfs-6.18.10-furrbyte-alpha.img"));
+        assert!(grub.contains("initramfs-6.18.66-furrbyte-alpha.img"));
+    }
+
+    #[test]
+    fn list_candidate_disks_filters_virtual_and_handles_missing_serial() {
+        let td = tempdir().unwrap();
+        let sys = td.path().join("sys_block");
+        for (name, sectors, model, serial) in [
+            ("loop0", 1024u64, "", ""),
+            ("sr0", 2048u64, "DVD", "DVD0"),
+            ("nvme0n1", 20971520u64, "Samsung SSD 980", ""),
+            ("sda", 41943040u64, "Crucial MX500", "MX500-123"),
+        ] {
+            let d = sys.join(name);
+            fs::create_dir_all(d.join("device")).unwrap();
+            fs::write(d.join("size"), format!("{sectors}\n")).unwrap();
+            if !model.is_empty() {
+                fs::write(d.join("device/model"), format!("{model}\n")).unwrap();
+            }
+            if !serial.is_empty() {
+                fs::write(d.join("serial"), format!("{serial}\n")).unwrap();
+            }
+        }
+        let proc_mounts = td.path().join("mounts");
+        fs::write(&proc_mounts, "/dev/sda2 /mnt ext4 rw 0 0\n").unwrap();
+
+        let disks = list_candidate_disks(&sys, &proc_mounts).unwrap();
+        assert_eq!(disks.len(), 2);
+        assert_eq!(disks[0].kernel_name, "nvme0n1");
+        assert!(disks[0].serial.starts_with("NOSERIAL-nvme0n1-"));
+        assert!(!disks[0].mounted);
+        assert_eq!(disks[1].kernel_name, "sda");
+        assert_eq!(disks[1].serial, "MX500-123");
+        assert!(disks[1].mounted);
+    }
+
+    #[test]
+    fn parse_passwords_json_accepts_valid_and_rejects_newlines() {
+        let p = parse_passwords_json(r#"{"luks_passphrase":"secret-luks","user_password":"u1","root_password":"r1"}"#).unwrap();
+        assert_eq!(p.luks_passphrase, "secret-luks");
+        assert_eq!(p.user_password.as_deref(), Some("u1"));
+        assert_eq!(p.root_password.as_deref(), Some("r1"));
+        assert!(parse_passwords_json(r#"{"luks_passphrase":"ok","user_password":"bad\npass"}"#).is_err());
     }
 
     #[test]
@@ -872,5 +1828,116 @@ mod tests {
 
         let rel = discover_kernel_release(&boot).unwrap();
         assert_eq!(rel, "6.18.66-furrbyte-alpha");
+    }
+
+    #[test]
+    fn split_partition_and_gap_detection_handle_windows_layout() {
+        assert_eq!(split_partition_path("/dev/nvme0n1p1").unwrap(), ("/dev/nvme0n1".into(), 1));
+        assert_eq!(split_partition_path("/dev/mmcblk0p2").unwrap(), ("/dev/mmcblk0".into(), 2));
+        assert_eq!(split_partition_path("/dev/vda4").unwrap(), ("/dev/vda".into(), 4));
+        assert!(split_partition_path("/dev/nvme0n1").is_err());
+
+        // Simulated Windows 11 GPT disk: p1 ESP, p2 MSR, p3 C:, middle ~25 GiB gap, p4 WinRE at end
+        let gap = find_largest_free_gap(
+            2048,
+            83886046,
+            &[(2048, 204800), (206848, 32768), (239616, 8388608), (81788928, 1048576)],
+            512,
+        )
+        .unwrap();
+        assert_eq!(gap, (8628224, 81788927));
+
+        let grub_dual = render_grub_cfg_for_mode(
+            "luks-1",
+            "6.18.66-furrbyte-alpha",
+            true,
+            Some("boot-uuid-1"),
+            "",
+            Some("ESP-UUID-1"),
+        );
+        assert!(grub_dual.contains("search --no-floppy --fs-uuid --set=root boot-uuid-1"));
+        assert!(grub_dual.contains("linux /vmlinuz-6.18.66-furrbyte-alpha"));
+        assert!(grub_dual.contains("menuentry \"Windows Boot Manager\""));
+        assert!(grub_dual.contains("chainloader /EFI/Microsoft/Boot/bootmgfw.efi"));
+    }
+
+    #[test]
+    fn dualboot_validation_protects_os_and_checks_free_space() {
+        let td = tempdir().unwrap();
+        let mut req = sample_req(td.path());
+        let esp = PartitionInfo {
+            path: "/dev/nvme0n1p1".into(),
+            number: 1,
+            start_sector: 2048,
+            size_sectors: 204800,
+            size_bytes: 100 * 1024 * 1024,
+            part_type: GPT_ESP_GUID.into(),
+            name: "EFI system partition".into(),
+            fstype: "vfat".into(),
+            label: "SYSTEM".into(),
+            uuid: "ABCD-1234".into(),
+            is_esp: true,
+            is_protected_os: true,
+            mounted: false,
+        };
+        let winre = PartitionInfo {
+            path: "/dev/nvme0n1p4".into(),
+            number: 4,
+            start_sector: 81788928,
+            size_sectors: 20 * 1024 * 1024 * 1024 / 512,
+            size_bytes: 20 * 1024 * 1024 * 1024,
+            part_type: GPT_WINRE_GUID.into(),
+            name: "Windows Recovery".into(),
+            fstype: "ntfs".into(),
+            label: "Recovery".into(),
+            uuid: "DEAD-BEEF".into(),
+            is_esp: false,
+            is_protected_os: true,
+            mounted: false,
+        };
+        let linux_part = PartitionInfo {
+            path: "/dev/nvme0n1p5".into(),
+            number: 5,
+            start_sector: 10000000,
+            size_sectors: 20 * 1024 * 1024 * 1024 / 512,
+            size_bytes: 20 * 1024 * 1024 * 1024,
+            part_type: "0FC63DAF-8483-4772-8E79-3D69D8477DE4".into(),
+            name: "LinuxTarget".into(),
+            fstype: "".into(),
+            label: "".into(),
+            uuid: "".into(),
+            is_esp: false,
+            is_protected_os: false,
+            mounted: false,
+        };
+        let mut ins = DiskInspection {
+            device: "/dev/nvme0n1".into(),
+            serial: "SSD-01".into(),
+            size_bytes: 60 * 1024 * 1024 * 1024,
+            label: "gpt".into(),
+            sector_size: 512,
+            first_lba: 2048,
+            last_lba: 120000000,
+            partitions: vec![esp.clone(), winre.clone(), linux_part.clone()],
+            largest_free_start_sector: 8628224,
+            largest_free_end_sector: 10000000,
+            largest_free_bytes: 2 * 1024 * 1024 * 1024,
+            detected_esp: Some(esp.path.clone()),
+            windows_detected: true,
+        };
+
+        req.target_device = ins.device.clone();
+        req.mode = InstallMode::Alongside;
+        assert!(validate_dualboot_layout(&ins, &req, &esp).unwrap_err().to_string().contains("insufficient contiguous"));
+
+        ins.largest_free_bytes = 25 * 1024 * 1024 * 1024;
+        assert!(validate_dualboot_layout(&ins, &req, &esp).is_ok());
+
+        req.mode = InstallMode::UsePartition;
+        req.root_partition = Some(winre.path.clone());
+        assert!(validate_dualboot_layout(&ins, &req, &esp).unwrap_err().to_string().contains("protected OS"));
+
+        req.root_partition = Some(linux_part.path.clone());
+        assert!(validate_dualboot_layout(&ins, &req, &esp).is_ok());
     }
 }

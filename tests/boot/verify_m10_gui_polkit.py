@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Furrbyte Linux M10 Graphical Polkit E2E Verification:
 1. Boot UEFI Live ISO with VirtIO GPU, Audio, Network, QMP, and disposable virtual disk.
-2. Start Plasma 6 Wayland session as `furuser` (`wheel`) with active `polkit-kde-authentication-agent-1`.
-3. Verify privileged `furrbyte-pkg-gui` / `furrbyte-pkg-helper` operations (`verify-installed`, `repo-sync`,
-   `remove` + `repo-install`) through real `pkexec` + KDE Polkit password dialog driven via QMP `send-key`.
-4. Launch `furrbyte-installer-ui` on Wayland, trigger destructive format confirmation -> real `pkexec` ->
-   real KDE Polkit password dialog -> complete GPT+ESP+LUKS2+Btrfs install of all 309 `.fur` packages.
-5. Detach ISO, boot installed LUKS2+Btrfs disk, unlock passphrase, verify KDE Plasma desktop, `6.18.66` kernel,
-   `OpenSSL 3.6.5`, `curl 8.23.0`, and clean poweroff.
+2. Verify Live ISO SDDM autologin straight into Plasma 6 Wayland as `furuser` (`wheel`) with active
+   `polkit-kde-authentication-agent-1` and no login/password blockers on Live media.
+3. Verify `furrbyte-pkg-gui` / `furrbyte-pkg-helper` operations (`verify-installed`, `repo-sync`,
+   `remove` + `repo-install`) and live Firefox 161.0.1 Wayland on the autologged-in desktop.
+4. Launch `furrbyte-installer-ui` on Wayland, trigger format confirmation -> passwordless Live install
+   of GPT+ESP+LUKS2+Btrfs + all 326 `.fur` packages.
+5. Detach ISO, boot installed LUKS2+Btrfs disk, unlock passphrase, verify all Live bypasses are absent
+   and installed SDDM password greeter + KDE Polkit admin password dialog are strictly enforced, plus
+   KDE Plasma desktop, installed Firefox 161.0.1, `6.18.66` kernel, `OpenSSL 3.6.5`, and `curl 8.23.0`.
 """
 from __future__ import annotations
 
@@ -96,7 +98,7 @@ def run_in_user_session(
     cmd_args: list[str],
     log_file: str | None = None,
 ) -> int:
-    props = ["--setenv=QT_QPA_PLATFORM=wayland"]
+    props = ["--setenv=QT_QPA_PLATFORM=wayland", "--setenv=MOZ_ENABLE_WAYLAND=1"]
     if log_file:
         props.extend([f"-p", f"StandardOutput=file:{log_file}", "-p", "StandardError=inherit"])
     inner = " ".join(
@@ -115,6 +117,22 @@ def run_in_user_session(
     return rc
 
 
+def wait_for_live_autologin_session(session: SerialSession) -> int:
+    status, _ = session.run_cmd(
+        "(for attempt in $(seq 1 60); do "
+        "for sid in $(loginctl list-sessions --no-legend | awk '$3 == \"furuser\" {print $1}'); do "
+        "if [ \"$(loginctl show-session \"$sid\" -p Type --value)\" = wayland ] && "
+        "[ \"$(loginctl show-session \"$sid\" -p Service --value)\" = sddm-autologin ] && "
+        "pgrep -u furuser -x kwin_wayland >/dev/null && pgrep -u furuser -x plasmashell >/dev/null && "
+        "! pgrep -u furuser -x ksplashqml >/dev/null; then exit 0; fi; "
+        "done; sleep 1; done; loginctl list-sessions; exit 1)",
+        timeout=90.0,
+    )
+    if status != 0:
+        session.run_cmd("journalctl -b -u sddm.service -n 100 --no-pager")
+    return status
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Verify M10 graphical Polkit auth in Furrbyte Live -> Installed boot.")
     ap.add_argument("--workspace", type=Path, required=True)
@@ -124,7 +142,7 @@ def main() -> int:
     ap.add_argument("--screenshots-dir", type=Path, required=True)
     ap.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     ap.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
-    ap.add_argument("--disk-gib", type=int, default=12)
+    ap.add_argument("--disk-gib", type=int, default=20)
     args = ap.parse_args()
 
     ws = args.workspace.resolve()
@@ -212,11 +230,24 @@ def main() -> int:
                 "id -nG furuser | tr ' ' '\\n' | grep -qx wheel && "
                 "test -f /usr/share/polkit-1/actions/org.furrbyte.installer.policy && "
                 "test -f /usr/share/polkit-1/actions/org.furrbyte.pkg.policy && "
-                "test -f /usr/share/polkit-1/rules.d/40-furrbyte-admin.rules"
+                "test -f /usr/share/polkit-1/rules.d/40-furrbyte-admin.rules && "
+                "test -f /etc/sddm.conf.d/20-furrbyte-live-autologin.conf && "
+                "test -f /etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules && "
+                "grep -q '^Autolock=false' /home/furuser/.config/kscreenlockerrc && "
+                "test -x /home/furuser/Desktop/Install-Furrbyte-Linux.desktop && "
+                "grep -q 'BrowserApplication=firefox.desktop' /etc/xdg/kdeglobals"
             )
-            record("m10-polkit-policies-and-wheel", rc_mount == 0, "Verified wheel group, Polkit policies & admin rule on Live ISO")
+            record("m10-polkit-policies-and-wheel", rc_mount == 0, "Verified Live autologin config, Live Polkit rule, wheel group, Desktop installer icon & Firefox default browser")
 
-            record("m10-live-plasma-started", start_graphical_test_session(sess) == 0, "Plasma 6 Wayland session started as furuser")
+            rc_live_auto = wait_for_live_autologin_session(sess)
+            if rc_live_auto == 0:
+                time.sleep(2.0)
+            s_live_auto = snap(live_qmp, "m10-live-autologin-desktop")
+            record(
+                "m10-live-autologin-plasma",
+                rc_live_auto == 0 and bool(s_live_auto),
+                f"SDDM autologin booted straight into Plasma 6 Wayland as furuser ({s_live_auto})",
+            )
 
             # Wait for polkit-kde-authentication-agent-1 inside furuser session
             rc_agent, _ = sess.run_cmd(
@@ -226,13 +257,38 @@ def main() -> int:
             )
             record("m10-kde-polkit-agent-active", rc_agent == 0, "KDE Polkit Authentication Agent active in furuser session")
 
+            # Launch real Mozilla Firefox 161.0.1 on Plasma Wayland (about:support renders offline + verifies GTK3/Wayland)
+            rc_ff_live = run_in_user_session(
+                sess,
+                "m10-firefox-live",
+                ["/usr/bin/firefox", "--no-remote", "--new-tab", "about:support"],
+                "/tmp/firefox-live.log",
+            )
+            rc_ff_wait, _ = sess.run_cmd(
+                "for i in $(seq 1 25); do pgrep -u furuser -f '/usr/lib/firefox/firefox' >/dev/null && break; sleep 1; done; "
+                "sleep 4 && pgrep -u furuser -f '/usr/lib/firefox/firefox'",
+                timeout=35.0,
+            )
+            s_ff_live = snap(live_qmp, "m10-beta1-firefox-live")
+            if rc_ff_live != 0 or rc_ff_wait != 0:
+                sess.run_cmd("cat /tmp/firefox-live.log 2>/dev/null || true")
+            record(
+                "beta1-firefox-wayland-live",
+                rc_ff_live == 0 and rc_ff_wait == 0 and bool(s_ff_live),
+                f"Launched Mozilla Firefox on Live Plasma Wayland ({s_ff_live})",
+            )
+            sess.run_cmd(
+                "su -s /bin/sh furuser -c 'export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; "
+                "systemctl --user stop m10-firefox-live.service || true'; pkill -u furuser -f firefox || true; sleep 1"
+            )
+
             # Launch furrbyte-pkg-gui visibly inside furuser's active Wayland/systemd session
             rc_gui_start = run_in_user_session(sess, "m10-pkg-gui", ["/usr/bin/furrbyte-pkg-gui"], "/tmp/pkg-gui.log")
             time.sleep(4.0)
             s_pkg = snap(live_qmp, "m10-gui-software-center")
             record("m10-software-center-launched", rc_gui_start == 0 and bool(s_pkg), f"Launched furrbyte-pkg-gui on Plasma Wayland ({s_pkg})")
 
-            # Trigger privileged pkexec helper action inside furuser's user session -> routes to KDE Polkit agent!
+            # Trigger privileged pkexec helper action inside furuser's Live session (authorized passwordlessly by Live-only Polkit rule)
             rc_pkv = -1
             try:
                 sess.run_cmd(
@@ -245,9 +301,6 @@ def main() -> int:
                     "chmod 0755 /tmp/run-pk-verify.sh"
                 )
                 run_in_user_session(sess, "m10-pk-verify", ["/bin/sh", "/tmp/run-pk-verify.sh"])
-                time.sleep(3.0)
-                snap(live_qmp, "m10-polkit-pkg-prompt")
-                qmp_type_password_enter(live_qmp, "furrbyte")
 
                 rc_pkv, _ = sess.run_cmd(
                     "for i in $(seq 1 35); do test -f /tmp/pk-verify.done && break; sleep 1; done; "
@@ -256,8 +309,8 @@ def main() -> int:
                 )
             finally:
                 if rc_pkv != 0:
-                    sess.run_cmd("cat /tmp/pkg-gui.log 2>/dev/null; journalctl -b -u polkit -n 30 --no-pager")
-            record("m10-software-center-polkit-verify", rc_pkv == 0, "Privileged furpkg verify-installed authenticated via GUI Polkit")
+                    sess.run_cmd("cat /tmp/pk-verify.out 2>/dev/null; cat /tmp/pkg-gui.log 2>/dev/null; journalctl -b -u polkit -n 30 --no-pager")
+            record("m10-software-center-polkit-verify", rc_pkv == 0, "Privileged furpkg verify-installed succeeded passwordlessly on Live ISO")
 
             # Also verify privileged repo-sync & package reinstall via pkexec helper on Wayland
             rc_pkr = -1
@@ -278,20 +331,16 @@ def main() -> int:
                     "chmod 0755 /tmp/run-pk-repo.sh"
                 )
                 run_in_user_session(sess, "m10-pk-repo", ["/bin/sh", "/tmp/run-pk-repo.sh"])
-                time.sleep(2.5)
-                rc_prompt, _ = sess.run_cmd("test ! -f /tmp/pk-repo.done && test ! -s /tmp/pk-repo.out && ! pgrep -x furpkg >/dev/null")
-                if rc_prompt == 0:
-                    qmp_type_password_enter(live_qmp, "furrbyte")
                 rc_pkr, _ = sess.run_cmd(
                     "for i in $(seq 1 90); do test -f /tmp/pk-repo.done && break; sleep 1; done; "
-                    "cat /tmp/pk-repo.out; test \"$(cat /tmp/pk-repo.done)\" = 0 && which bc && grep -q \"SYNCED 'dev'\" /tmp/pk-repo.out && grep -q 'packages=309' /tmp/pk-repo.out",
+                    "cat /tmp/pk-repo.out; test \"$(cat /tmp/pk-repo.done)\" = 0 && which bc && grep -q \"SYNCED 'dev'\" /tmp/pk-repo.out && grep -q 'packages=326' /tmp/pk-repo.out",
                     timeout=105.0,
                 )
             finally:
                 if rc_pkr != 0:
                     snap(live_qmp, "m10-debug-repo-fail")
                     sess.run_cmd("cat /tmp/pk-repo.out 2>/dev/null; ps -ef | grep -E 'pkexec|furpkg|furrbyte'; journalctl -b -u polkit -n 30 --no-pager")
-            record("m10-software-center-polkit-repo-ops", rc_pkr == 0, "Privileged repo-sync (309 packages) + remove + TUF repo-install succeeded through Polkit")
+            record("m10-software-center-polkit-repo-ops", rc_pkr == 0, "Privileged repo-sync (326 packages) + remove + TUF repo-install succeeded passwordlessly on Live ISO")
 
             sess.run_cmd(
                 "su -s /bin/sh furuser -c 'export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; "
@@ -315,16 +364,11 @@ def main() -> int:
             s_inst = snap(live_qmp, "m10-gui-installer-window")
             record("m10-installer-ui-launched", rc_inst_start == 0 and bool(s_inst), f"Launched furrbyte-installer-ui on Plasma Wayland ({s_inst})")
 
-            # Trigger Format & Install (Ctrl+I -> confirm dialog -> Enter -> real pkexec KDE Polkit prompt -> 'furrbyte' + Enter)
+            # Trigger Format & Install (Ctrl+I -> confirm dialog -> Enter -> passwordless pkexec on Live ISO)
             qmp_send_key(live_qmp, ["ctrl", "i"])
             time.sleep(1.5)
             snap(live_qmp, "m10-gui-installer-confirm")
             qmp_send_key(live_qmp, ["ret"])
-            time.sleep(3.0)
-            s_pol = snap(live_qmp, "m10-polkit-installer-prompt")
-            record("m10-installer-polkit-prompt", bool(s_pol), "Captured KDE Polkit password dialog for furrbyte-installer")
-
-            qmp_type_password_enter(live_qmp, "furrbyte")
 
             # Wait for furrbyte-installer triggered by the GUI + Polkit to start and complete
             rc_guinst, out_guinst = sess.run_cmd(
@@ -332,15 +376,16 @@ def main() -> int:
                 "echo INSTALLER_STARTED=$started; "
                 "for i in $(seq 1 360); do pgrep -f '/usr/bin/furrbyte-installer install' >/dev/null || break; sleep 1; done; "
                 "test \"$started\" = 1 && sleep 2 && blkid -o value -s TYPE /dev/vda2 && echo GUI_INSTALL_FINISHED=1",
-                timeout=400.0,
+                timeout=600.0,
             )
             if rc_guinst != 0:
+                snap(live_qmp, "m10-debug-install-fail")
                 sess.run_cmd("cat /tmp/inst-ui.log 2>/dev/null; journalctl -b -u polkit -n 30 --no-pager")
             snap(live_qmp, "m10-gui-installer-complete")
             record(
-                "m10-gui-polkit-destructive-install",
+                "m10-gui-live-install",
                 rc_guinst == 0 and "INSTALLER_STARTED=1" in out_guinst and "crypto_LUKS" in out_guinst and "GUI_INSTALL_FINISHED=1" in out_guinst,
-                "Graphical installer formatted GPT+ESP+LUKS2+Btrfs via live KDE Polkit prompt",
+                "Graphical installer formatted GPT+ESP+LUKS2+Btrfs passwordlessly from Live ISO",
             )
 
             sess.send_line("systemctl poweroff; exit")
@@ -375,13 +420,36 @@ def main() -> int:
 
             sess2.send_line("root")
             sess2.read_until("Password:", timeout=20.0)
-            sess2.send_line("furrbyte-root")
+            sess2.send_line("furrbyte")
             sess2.read_until("# ", timeout=20.0)
+
+            rc_greet, _ = sess2.run_cmd(
+                "test ! -e /etc/sddm.conf.d/20-furrbyte-live-autologin.conf && "
+                "test ! -e /etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules && "
+                "test ! -e /home/furuser/.config/kscreenlockerrc && "
+                "(for attempt in $(seq 1 30); do "
+                "systemctl is-active --quiet sddm.service && pgrep -u sddm -f /sddm-greeter >/dev/null && break; "
+                "sleep 1; done; "
+                "systemctl is-active --quiet sddm.service && pgrep -u sddm -f /sddm-greeter >/dev/null) && "
+                "! loginctl list-sessions --no-legend | awk '$3 == \"furuser\" {found=1} END{exit !found}'",
+                timeout=45.0,
+            )
+            if rc_greet != 0:
+                sess2.run_cmd("ls -la /etc/sddm.conf.d /etc/polkit-1/rules.d; loginctl list-sessions; journalctl -b -u sddm.service -n 60 --no-pager")
+            else:
+                time.sleep(1.5)
+            s_greeter = snap(inst_qmp, "m10-installed-sddm-greeter")
+            record(
+                "m10-installed-sddm-greeter-and-no-live-bypass",
+                rc_greet == 0 and bool(s_greeter),
+                f"Installed OS enforces SDDM password greeter with zero Live autologin/bypass files ({s_greeter})",
+            )
 
             rc_ver, out_ver = sess2.run_cmd(
                 "uname -r && openssl version && curl --version | head -n 1 && "
                 "id -nG furuser | tr ' ' '\\n' | grep -qx wheel && "
                 "furpkg list --root / --allow-live-root | wc -l && "
+                "firefox --version && test -f /usr/lib/NetworkManager/1.52.0/libnm-device-plugin-wifi.so && which wpa_supplicant bluetoothctl efibootmgr && "
                 "for i in $(seq 1 20); do ip -4 addr show | grep -q '10\\.0\\.2\\.' && break; sleep 1; done && "
                 "furpkg repo-sync --root / --allow-live-root --name dev && "
                 "echo INSTALLED_VERSIONS_AND_TUF_OK=1"
@@ -392,13 +460,74 @@ def main() -> int:
                 and "6.18.66-furrbyte-alpha" in out_ver
                 and "OpenSSL 3.6.5" in out_ver
                 and "curl 8.23.0" in out_ver
-                and "packages=309" in out_ver
+                and "Mozilla Firefox 161.0.1" in out_ver
+                and "packages=326" in out_ver
                 and "INSTALLED_VERSIONS_AND_TUF_OK=1" in out_ver,
-                "Verified Linux 6.18.66, OpenSSL 3.6.5, curl 8.23.0, wheel group & live VPS TUF sync (309 packages)",
+                "Verified Linux 6.18.66, OpenSSL 3.6.5, curl 8.23.0, Firefox 161.0.1, Wi-Fi/BT/efibootmgr, wheel group & live VPS TUF sync (326 packages)",
             )
 
             record("m10-installed-plasma-session", start_graphical_test_session(sess2) == 0, "Plasma 6 Wayland started cleanly on GUI-installed encrypted system")
             snap(inst_qmp, "m10-gui-installed-plasma")
+            sess2.run_cmd("rm -f /etc/sddm.conf.d/99-verify-autologin.conf")
+
+            # Verify installed OS strictly enforces Polkit password auth via KDE Polkit Authentication Agent
+            rc_inst_agent, _ = sess2.run_cmd(
+                "for i in $(seq 1 25); do pgrep -u furuser -f polkit-kde-authentication-agent-1 && break; sleep 1; done; "
+                "pgrep -u furuser -f polkit-kde-authentication-agent-1",
+                timeout=35.0,
+            )
+            rc_inst_pk = -1
+            rc_wait_prompt = -1
+            s_inst_pol = ""
+            try:
+                sess2.run_cmd(
+                    "rm -f /tmp/pk-inst-verify.done /tmp/pk-inst-verify.out && "
+                    "cat <<'EOF' > /tmp/run-inst-pk-verify.sh\n"
+                    "#!/bin/sh\n"
+                    "/usr/bin/pkexec /usr/libexec/furrbyte-pkg-helper verify-installed bc >/tmp/pk-inst-verify.out 2>&1\n"
+                    "echo $? > /tmp/pk-inst-verify.done\n"
+                    "EOF\n"
+                    "chmod 0755 /tmp/run-inst-pk-verify.sh"
+                )
+                run_in_user_session(sess2, "m10-inst-pk-verify", ["/bin/sh", "/tmp/run-inst-pk-verify.sh"])
+                time.sleep(3.0)
+                rc_wait_prompt, _ = sess2.run_cmd("test ! -f /tmp/pk-inst-verify.done")
+                s_inst_pol = snap(inst_qmp, "m10-polkit-installed-prompt")
+                qmp_type_password_enter(inst_qmp, "furrbyte")
+
+                rc_inst_pk, _ = sess2.run_cmd(
+                    "for i in $(seq 1 35); do test -f /tmp/pk-inst-verify.done && break; sleep 1; done; "
+                    "cat /tmp/pk-inst-verify.out; test \"$(cat /tmp/pk-inst-verify.done)\" = 0 && grep -q 'VERIFY-INSTALLED PASS' /tmp/pk-inst-verify.out",
+                    timeout=50.0,
+                )
+            finally:
+                if rc_inst_pk != 0 or rc_wait_prompt != 0:
+                    sess2.run_cmd("cat /tmp/pk-inst-verify.out 2>/dev/null; journalctl -b -u polkit -n 30 --no-pager")
+            record(
+                "m10-installed-polkit-password-prompt",
+                rc_inst_agent == 0 and rc_wait_prompt == 0 and bool(s_inst_pol) and rc_inst_pk == 0,
+                f"Installed OS required and accepted KDE Polkit admin password dialog ({s_inst_pol})",
+            )
+
+            rc_ff_inst = run_in_user_session(
+                sess2,
+                "m10-firefox-installed",
+                ["/usr/bin/firefox", "--no-remote", "--new-tab", "about:support"],
+                "/tmp/firefox-installed.log",
+            )
+            rc_ff_inst_wait, _ = sess2.run_cmd(
+                "for i in $(seq 1 25); do pgrep -u furuser -f '/usr/lib/firefox/firefox' >/dev/null && break; sleep 1; done; "
+                "sleep 4 && pgrep -u furuser -f '/usr/lib/firefox/firefox'",
+                timeout=35.0,
+            )
+            s_ff_inst = snap(inst_qmp, "m10-beta1-firefox-installed")
+            if rc_ff_inst != 0 or rc_ff_inst_wait != 0:
+                sess2.run_cmd("cat /tmp/firefox-installed.log 2>/dev/null || true")
+            record(
+                "beta1-firefox-wayland-installed",
+                rc_ff_inst == 0 and rc_ff_inst_wait == 0 and bool(s_ff_inst),
+                f"Launched Mozilla Firefox on GUI-installed Plasma Wayland ({s_ff_inst})",
+            )
 
             sess2.send_line("systemctl poweroff; exit")
             deadline = time.monotonic() + 45.0

@@ -9,9 +9,10 @@
 | **M5** | **Security Core** | Kernel hardening, AppArmor, firewall, LUKS2 | Alpha baseline tested |
 | **M6** | **Networking & Privacy** | NetworkManager, DNS, `Everyday` / `Privacy` / `Isolated` profiles | Connectivity and profile enforcement tested |
 | **M7** | **Desktop** | KDE Plasma 6, Wayland, Qt 6, SDDM, PipeWire | QEMU desktop and VMware Live login tested |
-| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer | Complete — CLI (`25/25`) and graphical Qt/KDE Polkit (`15/15`) encrypted installations verified in QEMU |
-| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Complete — Deterministic RC2 ISO verified byte-reproducible (`76d8e15d...`) and tested in QEMU |
-| **M10** | **Alpha** | Integrated first Developer Alpha release | Complete (RC2 Verified) — 309-package VPS TUF mirror (`v37`), focused security fixes (`OpenSSL 3.6.5`, `curl 8.23.0`, `Linux 6.18.66`), SPDX-2.3, and CLI + GUI Polkit QEMU passes |
+| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer (whole-disk & dual-boot alongside Windows, 4-step EN/RU wizard) | Complete — `7/7` Rust unit tests, CLI (`16/16`), GUI Live Autologin/Polkit (`18/18`), and Dual-Boot (`9/9`) verified in QEMU |
+| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Complete — Deterministic Developer Beta 1 ISO with Live SDDM autologin verified byte-reproducible (`13f5e4c2...`, 326 `.fur` archives) |
+| **M10** | **Alpha** | Integrated first Developer Alpha release | Complete (`RC2 Verified`, `76d8e15d...`, 309 packages, VPS TUF `v37`, SPDX-2.3) |
+| **Beta 1** | **Bare-Metal & Desktop** | Firefox `161.0.1`, `linux-firmware`, hardware Mesa/Wi-Fi/BlueZ drivers, dual-boot installer | **Verified in QEMU (`43/43 PASS`)** — Live ISO with autologin (`13f5e4c2...`, `5452 MiB`, 326 `.fur`), VPS TUF (`v47`), 4-step EN/RU wizard, dual-boot alongside Windows + Firefox Wayland tested in QEMU; physical PC verification & Secure Boot/TPM2/full CVE tracking remain open |
 
 ---
 

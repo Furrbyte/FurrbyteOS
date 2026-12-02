@@ -98,6 +98,40 @@ def main() -> int:
                chroot '{live_root}' /usr/bin/getent passwd furuser >/dev/null 2>&1; then
               chroot '{live_root}' /usr/sbin/usermod -aG wheel furuser || true
             fi
+            # Expose installer shortcut directly on Live Desktop
+            if [ -f '{live_root}/usr/share/applications/org.furrbyte.installer.desktop' ]; then
+              install -d -m 0755 '{live_root}/home/furuser/Desktop'
+              install -m 0755 '{live_root}/usr/share/applications/org.furrbyte.installer.desktop' '{live_root}/home/furuser/Desktop/Install-Furrbyte-Linux.desktop'
+              chown -R 1000:1000 '{live_root}/home/furuser/Desktop'
+            fi
+            # Live-ISO-only UX overrides (never packaged in .fur, so installed OS enforces SDDM login & Polkit admin auth)
+            install -d -m 0755 '{live_root}/etc/sddm.conf.d'
+            printf '%s\\n' \
+              '[Autologin]' \
+              'User=furuser' \
+              'Session=plasma.desktop' \
+              'Relogin=false' \
+              > '{live_root}/etc/sddm.conf.d/20-furrbyte-live-autologin.conf'
+            chmod 0644 '{live_root}/etc/sddm.conf.d/20-furrbyte-live-autologin.conf'
+            install -d -m 0755 '{live_root}/home/furuser/.config'
+            printf '%s\\n' \
+              '[Daemon]' \
+              'Autolock=false' \
+              'LockOnResume=false' \
+              > '{live_root}/home/furuser/.config/kscreenlockerrc'
+            chmod 0644 '{live_root}/home/furuser/.config/kscreenlockerrc'
+            chown -R 1000:1000 '{live_root}/home/furuser/.config'
+            install -d -m 0755 '{live_root}/etc/polkit-1/rules.d'
+            chmod 0755 '{live_root}/etc/polkit-1/rules.d'
+            printf '%s\\n' \
+              '// Furrbyte Linux Live ISO ONLY (never installed to target OS)' \
+              'polkit.addRule(function(action, subject) {{' \
+              '    if (subject.user == "furuser" && subject.isInGroup("wheel")) {{' \
+              '        return polkit.Result.YES;' \
+              '    }}' \
+              '}});' \
+              > '{live_root}/etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules'
+            chmod 0644 '{live_root}/etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules'
             # Sanitize identity, live fstab (OverlayFS root), & ensure ZERO private keys leak into the Live ISO
             : > '{live_root}/etc/machine-id'
             printf '# Furrbyte Linux Live ISO (OverlayFS root)\\n' > '{live_root}/etc/fstab'
@@ -107,7 +141,7 @@ def main() -> int:
               echo "FATAL: Private key found inside live rootfs!" >&2
               exit 1
             fi
-            for p in etc/machine-id etc/fstab etc/group etc/gshadow etc/group- etc/gshadow- usr/bin/furrbyte-installer; do
+            for p in etc/machine-id etc/fstab etc/group etc/gshadow etc/group- etc/gshadow- etc/sddm.conf.d etc/sddm.conf.d/20-furrbyte-live-autologin.conf etc/polkit-1/rules.d etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules usr/bin/furrbyte-installer home/furuser/.config home/furuser/.config/kscreenlockerrc home/furuser/Desktop home/furuser/Desktop/Install-Furrbyte-Linux.desktop; do
               [ -e "{live_root}/$p" ] && touch -h -d '@{epoch}' "{live_root}/$p" || true
             done
             """,
@@ -174,20 +208,20 @@ def main() -> int:
     grub_cfg = iso_tree / "boot" / "grub" / "grub.cfg"
     grub_cfg.write_text(
         "set default=0\n"
-        "set timeout=1\n"
+        "set timeout=3\n"
         "serial --unit=0 --speed=115200\n"
         "terminal_input serial console\n"
         "terminal_output serial console\n\n"
         'menuentry "Furrbyte Linux Live (UEFI)" {\n'
         "    search --no-floppy --label --set=root FURRBYTE_LIVE\n"
         '    echo "GRUB: Booting Furrbyte Linux Live ISO..."\n'
-        "    linux /live/vmlinuz furrbyte.live=1 console=tty0 console=ttyS0,115200n8 systemd.show_status=true lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
+        "    linux /live/vmlinuz furrbyte.live=1 console=ttyS0,115200n8 console=tty0 systemd.show_status=true lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
         "    initrd /live/initramfs.img\n"
         "}\n\n"
         'menuentry "Furrbyte Linux Recovery / Rescue Shell" {\n'
         "    search --no-floppy --label --set=root FURRBYTE_LIVE\n"
         '    echo "GRUB: Booting Furrbyte Linux Recovery Mode..."\n'
-        "    linux /live/vmlinuz furrbyte.live=1 systemd.unit=rescue.target console=tty0 console=ttyS0,115200n8 lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
+        "    linux /live/vmlinuz furrbyte.live=1 systemd.unit=rescue.target console=ttyS0,115200n8 console=tty0 lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
         "    initrd /live/initramfs.img\n"
         "}\n",
         encoding="utf-8",
@@ -241,6 +275,9 @@ def main() -> int:
         run_cmd(["mkfs.vfat", "-F", "16", "-i", "46555252", "-n", "EFIBOOT", str(efiboot_img)], env=env_mt)
     run_cmd(["mmd", "-i", str(efiboot_img), "::/EFI", "::/EFI/BOOT"], env=env_mt)
     run_cmd(["mcopy", "-m", "-i", str(efiboot_img), str(efi_boot_bin), "::/EFI/BOOT/BOOTX64.EFI"], env=env_mt)
+    iso_efi_boot = iso_tree / "EFI" / "BOOT"
+    iso_efi_boot.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(efi_boot_bin, iso_efi_boot / "BOOTX64.EFI")
 
     # Normalize every timestamp in iso_tree before xorriso
     run_cmd(["find", str(iso_tree), "-exec", "touch", "-h", "-d", f"@{epoch}", "{}", "+"])
@@ -283,6 +320,7 @@ def main() -> int:
         "embedded_packages_count": len(latest_by_pkg),
         "sanitized_machine_id": True,
         "private_keys_present": False,
+        "live_autologin": True,
     }
     report_path = out_iso.with_suffix(".json")
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")

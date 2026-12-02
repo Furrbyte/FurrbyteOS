@@ -1,11 +1,29 @@
 # Installer Subsystem (`installer/`)
 
-**Status:** Both CLI and graphical Qt/KDE Polkit LUKS2+Btrfs installations are verified end-to-end in QEMU.
+**Status:** Whole-disk CLI, graphical Qt/QML 4-step EN/RU wizard, and Dual-Boot alongside Windows (`--mode alongside` / `--mode use-partition`) LUKS2+Btrfs installations are verified end-to-end in QEMU (`7/7` Rust unit tests, `43/43` E2E checks).
 
-## Responsibility
+## Architecture & Installation Modes
 
-The [Rust backend](src/) validates the target disk serial and size, creates GPT and an EFI system partition, installs signed `.fur` packages into an encrypted LUKS2 volume with Btrfs subvolumes (`@`, `@home`, `@log`, `@snapshots`), registers the signed `dev` TUF repository in the target root, and configures `wheel` + bootloader entries cleanly. The [Qt frontend](ui/) exposes device probing, planning, write-free dry run, and destructive installation authorized via [`org.furrbyte.installer.policy`](ui/policy/org.furrbyte.installer.policy) and `pkexec`.
+The [Rust backend](src/) (`libfurinstall` / `furrbyte-installer`) enforces fail-closed device identity verification (canonical path, expected disk serial with `NOSERIAL-<dev>-<size>` fallback when sysfs has no serial, exact byte size, and mount guards) before any partitioning, formatting, LUKS2 encryption, Btrfs subvolume creation (`@`, `@home`, `@var-log`, `@snapshots`), or signed `.fur` package installation:
 
-Boot the [Live ISO](../iso/README.md) to use **Install Furrbyte Linux**. For testing, use a VM with a disposable virtual disk. **Dry Run** validates the request without writing to the disk. **Format & Install** erases the selected disk after confirmation and KDE Polkit password authentication (`furuser` / `furrbyte`).
+| Mode (`--mode`) | Behavior & Partition Layout | Target Safety Guards |
+| --- | --- | --- |
+| `alongside` | Appends `512 MiB` `ext4` `/boot` (`FURRBYTEBOOT`) + LUKS2+Btrfs into the widest `1 MiB`-aligned unallocated GPT gap (`sfdisk --append`), mounts an existing FAT32 Windows/OS ESP read-write **without formatting it**, generates `Windows Boot Manager` chainloader in GRUB when `\EFI\Microsoft\Boot\bootmgfw.efi` exists, preserves any existing `\EFI\BOOT\BOOTX64.EFI`, and registers `Furrbyte Linux` (`\EFI\furrbyte\grubx64.efi`) via `efibootmgr` | Requires GPT table, valid unmounted `vfat` ESP (`C12A7328-...`), and `>= 12.5 GiB` contiguous free space |
+| `use-partition` | Encrypts and formats **only** a chosen non-protected partition into LUKS2+Btrfs while sharing the existing FAT32 ESP (`>= 64 MiB` free check before formatting; stores kernel/initramfs under `\EFI\furrbyte\`) | Explicitly refuses mounted partitions, ESP, Microsoft Reserved (`E3C9E316-...`), and Windows Recovery (`DE94BBA4-...`) |
+| `wipe-disk` | Partitioned GPT from scratch (`512 MiB` FAT32 ESP `FURRBYTEESP` + LUKS2+Btrfs root), installs standalone GRUB to both `\EFI\BOOT\BOOTX64.EFI` and `\EFI\furrbyte\grubx64.efi` | Requires the whole disk to have zero mounted partitions |
 
-[`verify_m8_m9_live_install.py`](../tests/boot/verify_m8_m9_live_install.py) (**25/25 PASS**) and [`verify_m10_gui_polkit.py`](../tests/boot/verify_m10_gui_polkit.py) (**15/15 PASS**) verify live Plasma launch, graphical Polkit authorization, destructive LUKS2+Btrfs install onto a 12 GiB disposable disk, ISO detachment, passphrase handling, detached Plasma boot, live VPS 309-package TUF sync, and reboot persistence. See the [milestone journal](../docs/development/autonomous-progress.md).
+Additional capabilities added for Developer Beta 1:
+- **Disk & layout inspection:** `furrbyte-installer list-disks` and `furrbyte-installer inspect-disk --device <dev>` emit read-only JSON listing models, serials, GPT partitions, Windows markers (`NTFS`/MSR/WinRE), detected ESP, and unallocated free regions.
+- **Secure secret passing & post-install finalization:** `--passwords-json-stdin` passes `luks_passphrase`, `user_password`, and `root_password` over stdin (`PROGRESS <pct> <msg>` reported on stderr), configures timezone/locale/groups (`wheel`, `audio`, `video`, `input`) and `systemd` units (`NetworkManager`, `bluetooth`, AppArmor, firewall, SDDM, PipeWire), and runs `ldconfig`, `depmod -a`, `glib-compile-schemas`, and `gtk-update-icon-cache` inside the installed root.
+- **Dual-console masked LUKS2 unlock:** [`furrbyte-askpass.c`](scripts/furrbyte-askpass.c) bundled into [`build-initramfs.sh`](scripts/build-initramfs.sh) prompts with `*` echo masking on both `/dev/tty0` and `/dev/ttyS0` simultaneously, while initramfs `log_msg` mirrors boot status cleanly to `/dev/ttyS0` when enabled in `/proc/consoles`.
+
+## Qt6/QML Frontend (`ui/`)
+
+The [Qt frontend](ui/) (`furrbyte-installer-ui 0.2.0-5`) provides a 4-step guided wizard (**Disk -> Account -> Review -> Install**) with live **EN / RU** language switching, proportional visual partition bar, safety-badged mode cards, optional single shared password (or separate disk encryption password), collapsible technical details/install logs, **Reboot Now** button, write-free dry-run, and PolicyKit elevation via [`org.furrbyte.installer.policy`](ui/policy/org.furrbyte.installer.policy) (passwordless in Live ISO mode via Live-only rules, admin password enforced on installed systems).
+
+## Verification
+
+- Offline Rust unit suite: `7 passed; 0 failed` (`cargo test --lib --bins --offline`).
+- [`verify_m8_m9_live_install.py`](../tests/boot/verify_m8_m9_live_install.py) (**16/16 PASS**): whole-disk CLI install, `list-disks` & Desktop shortcut, dual-console wrong-passphrase rejection, Btrfs subvols, bare-metal drivers/`linux-firmware`/Mesa/Wi-Fi/BlueZ/`efibootmgr`/Firefox `161.0.1`, live VPS 326-package TUF sync, and reboot persistence.
+- [`verify_m10_gui_polkit.py`](../tests/boot/verify_m10_gui_polkit.py) (**18/18 PASS**): Live ISO SDDM autologin directly into Plasma 6 Wayland, passwordless Live Software Center & GUI 4-step installer (`Ctrl+I` flow), detached encrypted boot enforcing SDDM password greeter & KDE Polkit admin password dialog (zero Live bypass files), Software Center panel pin, and live/installed Firefox `161.0.1` Wayland launches.
+- [`verify_beta1_dualboot.py`](../tests/boot/verify_beta1_dualboot.py) (**9/9 PASS**): simulated Windows 11 GPT disk (`100 MiB` ESP + MSR + `4 GiB` `C:` + `25 GiB` mid-disk free gap + `512 MiB` WinRE at disk end), `--mode alongside` installation, NVRAM `Furrbyte Linux` boot, GRUB `Windows Boot Manager` check, and bit-for-bit preservation of Windows EFI and partition hashes.

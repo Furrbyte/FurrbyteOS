@@ -61,7 +61,7 @@ def main() -> int:
     ap.add_argument("--log-dir", type=Path, required=True)
     ap.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     ap.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
-    ap.add_argument("--disk-gib", type=int, default=12)
+    ap.add_argument("--disk-gib", type=int, default=20)
     ap.add_argument("--screenshots-dir", type=Path, help="Verify Plasma Wayland in both boots and save screenshots")
     args = ap.parse_args()
 
@@ -166,6 +166,15 @@ def main() -> int:
                 f"Probed /dev/vda serial={target_serial} size={disk_bytes}",
             )
 
+            rc_ld, out_ld = sess.run_cmd(
+                "furrbyte-installer list-disks && test -x /home/furuser/Desktop/Install-Furrbyte-Linux.desktop && echo DESKTOP_INSTALLER_ICON_OK"
+            )
+            record(
+                "beta1-list-disks-and-desktop-shortcut",
+                rc_ld == 0 and "/dev/vda" in out_ld and target_serial in out_ld and str(disk_bytes) in out_ld and "DESKTOP_INSTALLER_ICON_OK" in out_ld,
+                "Verified JSON disk discovery (list-disks) and executable Live Desktop installer shortcut",
+            )
+
             # Negative guardrail test: wrong serial MUST fail closed
             rc_neg, _ = sess.run_cmd(
                 f"furrbyte-installer plan --target-device /dev/vda --expect-serial WRONG-SERIAL "
@@ -190,7 +199,7 @@ def main() -> int:
                 f"--luks-passphrase '{luks_pass}' --packages-dir /run/furrbyte-live/packages "
                 f"--pubkey /etc/furpkg/dev-pkg.pub --initramfs /run/furrbyte-live/live/initramfs.img "
                 f"--report-out /tmp/install-report.json",
-                timeout=360.0,
+                timeout=600.0,
             )
             record("m8-luks2-btrfs-install-complete", rc_ins == 0 and "INSTALLED_OK" in out_ins, "Installed GPT+ESP+LUKS2+Btrfs+signed .fur packages onto /dev/vda")
 
@@ -267,6 +276,27 @@ def main() -> int:
                 "Verified Linux 6.18.66, OpenSSL 3.6.5, curl 8.23.0, Btrfs subvols, LUKS2, AppArmor, nftables, 0 failed units, and furpkg",
             )
 
+            rc_bm, out_bm = sess2.run_cmd(
+                "kver=\"$(uname -r)\" && "
+                "for m in amdgpu i915 nouveau iwlwifi rtw89_pci btusb snd-hda-codec-alc269 hid-multitouch r8169; do "
+                "  modinfo -k \"$kver\" -n \"$m\" >/dev/null || exit 1; "
+                "done && "
+                "test -d /usr/lib/firmware/amdgpu && ls /usr/lib/firmware/iwlwifi-* >/dev/null && "
+                "test -f /usr/lib/firmware/regulatory.db && "
+                "test -f /usr/lib/dri/libdril_dri.so && "
+                "test -f /usr/lib/libvulkan_radeon.so && test -f /usr/lib/libvulkan_intel.so && test -f /usr/lib/libvulkan_intel_hasvk.so && test -f /usr/lib/libvulkan_lvp.so && "
+                "test -f /usr/lib/NetworkManager/1.52.0/libnm-device-plugin-wifi.so && "
+                "which wpa_supplicant bluetoothctl efibootmgr && "
+                "test -x /usr/bin/furrbyte-installer && test -x /usr/bin/furrbyte-installer-ui && test -x /usr/libexec/furrbyte-askpass && "
+                "firefox --version && grep -q 'BrowserApplication=firefox.desktop' /etc/xdg/kdeglobals && "
+                "echo BAREMETAL_STACK_OK=1"
+            )
+            record(
+                "beta1-baremetal-drivers-firmware-firefox",
+                rc_bm == 0 and "Mozilla Firefox 161.0.1" in out_bm and "BAREMETAL_STACK_OK=1" in out_bm,
+                "Verified hardware GPU/Wi-Fi/BT/HDA/HID/NIC modules, linux-firmware, Mesa Vulkan/DRI, NM Wi-Fi, BlueZ, efibootmgr & Firefox 161.0.1",
+            )
+
             # Live networking + remote VPS TUF repo check + live repo-install from installed encrypted system!
             rc_net, out_net = sess2.run_cmd(
                 "for i in $(seq 1 20); do ip -4 addr show | grep -q '10\\.0\\.2\\.' && break; sleep 1; done; "
@@ -278,8 +308,8 @@ def main() -> int:
             )
             record(
                 "m8-installed-net-and-vps-tuf",
-                rc_net == 0 and "packages=309" in out_net and "INSTALLED_NET_TUF_OK=1" in out_net,
-                "Installed OS synced 309-package live VPS TUF repo and verified TUF repo-install of bc",
+                rc_net == 0 and "packages=326" in out_net and "INSTALLED_NET_TUF_OK=1" in out_net,
+                "Installed OS synced 326-package live VPS TUF repo and verified TUF repo-install of bc",
             )
 
             # Reboot persistence test: reboot -> re-unlock LUKS2 -> login -> poweroff

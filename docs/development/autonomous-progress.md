@@ -2,9 +2,9 @@
 
 **Repository:** `https://github.com/Furrbyte/FurrbyteOS`  
 **Starting Checkpoint:** `698b5b6` (`origin/main`)  
-**Last Updated:** 2026-12-02  
+**Last Updated:** 2026-12-03
 **Primary Local Builder:** WSL2 Debian 13 `furrbyte-builder` (`furbuild`, `20 vCPU`, `32 GiB RAM`, `/home/furbuild/furrbyte-workspace`) — **all OS/package builds run locally on PC**  
-**Live Signed TUF Dev Repo Mirror (VPS):** `http://2.27.106.95:8080` (`furrbyte-dev-repo.service`, read-only `/srv/furrbyte/repo/`, zero private keys on VPS; all signing strictly local)
+**Live Signed TUF Dev Repo Mirror (VPS):** `http://2.27.106.95:8080` (`furrbyte-dev-repo.service`, read-only `/srv/furrbyte/repo/`, `v47` / `326` packages, zero private keys on VPS; all signing strictly local)
 
 ---
 
@@ -35,11 +35,20 @@
 | **M7** | KDE Plasma 6 Wayland, Core Apps, Browser & Kirigami software center | **PASS (automated QEMU + GUI Polkit)** | M6 | SDDM, Plasma Wayland, PipeWire audio, Software Center and packaged apps | Plasma 6.7.6, Qt 6.10.3, KF6 6.32.0, SDDM 0.21.0. Curated 309 signed `.fur` archives, verified in QEMU (`qemu-m10-rc2-install.json` 25/25 and `qemu-m10-gui-polkit-install.json` 15/15 including `furrbyte-pkg-gui` + `pkexec` KDE Polkit). |
 | **M8** | Rust Installer Backend + Qt/QML UI + LUKS2/Btrfs | **PASS (CLI + GUI Polkit E2E)** | M7 | Explicit target, encrypted install, detached boot, Plasma and live TUF | Verified in QEMU with both CLI (`25/25`) and graphical Qt/KDE Polkit (`15/15`): device guardrails, write-free dry runs, live KDE Polkit password auth, 309-package LUKS2+Btrfs install, wrong/right LUKS2 unlock, Plasma Wayland, audio, zero failed units, and reboot. |
 | **M9** | UEFI Live ISO & Recovery Scenario | **PASS (reproducible RC2 ISO)** | M8 | UEFI Live ISO -> live Plasma -> encrypted install -> detached Plasma boot | `furrbyte-developer-alpha-rc2-x86_64.iso` (`4147 MiB`, SHA-256 `76d8e15d64bb95cd718031435fcfd1082429d37274c9101432cf4a03b1a8966c`), 309 signed `.fur` archives, byte-reproducible (`iso_byte_reproducible: true` across two clean builds with `--source-date-epoch 1700000000`). See the [Live ISO guide](../../iso/README.md). |
-| **M10** | First Developer Alpha End-to-End Verification | **PASS (RC2 Verified)** | M7 + M9 | CLI + GUI Polkit QEMU cycles, SBOM, focused security remediation, reproducibility | Remediated focused findings (`OpenSSL 3.6.5`, `curl 8.23.0`, `Linux 6.18.66-furrbyte-alpha`), published 309-package signed VPS TUF mirror (`http://2.27.106.95:8080`, `targets=v37`, `timestamp=v37`), emitted SPDX-2.3, passed `25/25` CLI + `15/15` GUI Polkit QEMU checks, and proved ISO byte reproducibility. See [alpha-security-review.md](../security/alpha-security-review.md). |
+| **M10** | First Developer Alpha End-to-End Verification | **PASS (RC2 Verified)** | M7 + M9 | CLI + GUI Polkit QEMU cycles, SBOM, focused security remediation, reproducibility | Remediated focused findings (`OpenSSL 3.6.5`, `curl 8.23.0`, `Linux 6.18.66-furrbyte-alpha`), published 309-package signed VPS TUF mirror (`targets=v37`), emitted SPDX-2.3, proved RC2 reproducibility (`76d8e15d...`). |
+| **Beta 1** | Bare-Metal Drivers, Firefox `161.0.1`, Dual-Boot Installer & Live USB Readiness | **PASS (QEMU 43/43)** | M10 | Firefox Wayland, `linux-firmware`, hardware Mesa/Wi-Fi/BlueZ, dual-boot alongside Windows, Live autologin, reproducible Beta 1 ISO | Packed & verified Beta `.fur` packages (`326` total, VPS TUF `v47`), 4-step EN/RU Qt wizard (`0.2.0-5`, `7/7` Rust unit tests) + dual-console `furrbyte-askpass`, Plasma Software Center pin (`0.1.0-4`), Live SDDM autologin + installed auth enforcement, byte-reproducible ISO (`13f5e4c2...`, `5452 MiB`, SPDX-2.3), passed `verify_m8_m9_live_install.py` (`16/16`), `verify_m10_gui_polkit.py` (`18/18`), and `verify_beta1_dualboot.py` (`9/9`). |
 
 ---
 
-## Verified Desktop Build
+## Developer Beta 1 Highlights (2026-12-03)
+
+- **Added Bare-Metal Hardware Enablement & Firefox `161.0.1`:** Pinned 23 Beta upstream sources in `bootstrap/manifests/alpha-sources.lock` (including Mozilla PGP `678E455D76767AA3` verified Firefox `161.0.1`), built curated `linux-firmware 20261124-1`, `wireless-regdb 2026.09.03-1`, full hardware `linux 6.18.66-2`, `llvm 19.1.7-2` (`X86;AMDGPU`), `libdrm 2.4.134-1`, `mesa 26.3.1-2` hardware DRI + Vulkan ICDs (`radeon`, `intel`, `intel_hasvk`, `lvp`), `wpa_supplicant 2.11`, `networkmanager 1.52.0-2` Wi-Fi, `bluez 5.88`, `efivar 39`, `efibootmgr 18`, GTK `3.24.43` Wayland/X11 stack, and `firefox 161.0.1-1` (`BrowserApplication=firefox.desktop`).
+- **Dual-Boot Alongside Windows, 4-Step EN/RU Wizard & Live Autologin:** Added `inspect-disk`, `list-disks`, `--mode alongside` (`512 MiB` `ext4` `/boot` + LUKS2+Btrfs appended in unallocated GPT space while sharing existing Windows ESP untouched + GRUB `Windows Boot Manager` chainloader), `--mode use-partition` (rejecting ESP/MSR/WinRE), dual-console masked `furrbyte-askpass` (`/dev/tty0` + `/dev/ttyS0`) + `/proc/consoles`-guarded initramfs `log_msg`, post-install `depmod`/`glib-compile-schemas`/`gtk-update-icon-cache`, 4-step EN/RU wizard (`furrbyte-installer-ui 0.2.0-5`), Plasma `99-furrbyte-panel-launchers.js` pinning `Furrbyte Software Center` (`0.1.0-4`), and Live-ISO-only SDDM autologin + no screen autolock + passwordless Live Polkit in `build-live-iso.py` (while installed systems keep password login & Polkit admin auth).
+- **Verification Artifacts (`E:/FurrbyteLinux/workspace/artifacts`):** `furrbyte-developer-beta1-x86_64.iso` (`13f5e4c2a126bef293026265586c83f9a24d8e016abe89231b7aaea5877afecf`, `5,716,801,536` bytes), `furrbyte-beta1-reproducibility.json`, `furrbyte-developer-beta1-x86_64.spdx.json` (326 verified signatures), `qemu-beta1-install.json` (`16/16`), `qemu-beta1-gui-polkit.json` (`18/18`) + `qemu-beta1-gui-polkit-shots/`, and `qemu-beta1-dualboot.json` (`9/9`).
+
+---
+
+## Verified Desktop Build (Historical RC2 Notes & Beta 1 Notes)
 
 - Local Phase 7.4 ran in the WSL2 builder root. The exact build script is `$WS/build/build-m7-phase-7.4.sh`. Final log `$WS/logs/m7/phase-7.4-resume-21.log`, signed package selection `$WS/artifacts/m7/selected-packages`, and staged desktop root `$WS/work/rootfs-m7-packaged`.
 - Desktop disk and report are in `$WS/artifacts/m7/furrbyte-m7-x86_64.img` and `$WS/artifacts/m7/qemu-m7-desktop-final.json`. The assembly script is `$WS/build/assemble-m7-image.py`. The previous console ISO also passed the 14-check regression in `$WS/logs/m7/qemu-m8-m9-core-regression.json`.
@@ -70,8 +79,8 @@
 
 ## NEXT_ACTION
 
-Developer Alpha RC2 goals are complete. Remaining work belongs to the next **Developer Beta** phase:
+Developer Beta 1 QEMU verification (**43/43 PASS**) and local ISO/USB release packaging (`furrbyte-developer-beta1-x86_64.iso`) are complete. Remaining work:
 
-1. Expand security auditing from the focused RC2 set (`OpenSSL 3.6.5`, `curl 8.23.0`, `Linux 6.18.66`) to automated full-catalog CVE tracking across all 309 SPDX-2.3 packages.
-2. Implement UEFI Secure Boot key enrollment, signed UKI/kernel verification, and optional TPM2 LUKS2 binding.
-3. Expand hardware enablement tests (physical bare-metal UEFI USB boot, Wi-Fi firmware, Nvidia/AMD desktop GPUs) and plan full Stage 1-4 clean bootstrap rebuild verification for Beta.
+1. Validate **physical bare-metal UEFI boot and laptop installation** (real NVMe, Wi-Fi/BT firmware, AMD/Intel/Nvidia GPU KMS, and Windows 11 dual-boot on physical hardware).
+2. Expand security auditing from focused upstream findings to automated full-catalog CVE tracking across all `326` SPDX-2.3 packages.
+3. Implement UEFI Secure Boot key enrollment, signed UKI/kernel verification, optional TPM2 LUKS2 binding, and automated Stage 1–4 clean bootstrap verification.

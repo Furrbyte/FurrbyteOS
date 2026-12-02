@@ -3,7 +3,7 @@
 **Furrbyte Linux** is an independent, source-based `x86_64` Linux distribution built from upstream sources using a controlled Linux From Scratch (LFS 13.0-systemd aligned) bootstrap methodology.
 
 > [!IMPORTANT]
-> **Developer Alpha RC2 is available as a local reproducible VM test image.** It boots KDE Plasma 6 Wayland on Linux `6.18.66` LTS and supports encrypted LUKS2+Btrfs installation via both CLI and the graphical Qt/KDE Polkit installer (`25/25` CLI E2E + `15/15` GUI Polkit E2E verified in QEMU), synced with a live 309-package signed TUF development repository. See the [Live ISO guide](iso/README.md) for the image name, SHA-256 checksum, and VM boot instructions, and the [security review](docs/security/alpha-security-review.md) and [project status](docs/development/current-status.md) for verification details and Beta roadmap items.
+> **Developer Beta 1 is available as a local reproducible Live ISO (`furrbyte-developer-beta1-x86_64.iso`).** It boots via UEFI directly into KDE Plasma 6.7.6 Wayland (Live autologin as `furuser` without login/lock/installer password barriers, while the installed OS enforces SDDM login & KDE Polkit admin auth) on Linux `6.18.66` LTS with **Mozilla Firefox `161.0.1`**, `linux-firmware` (`20261124`) + hardware Mesa/Wi-Fi/BlueZ drivers, an upgraded 4-step EN/RU Qt/KDE Polkit installer (`furrbyte-installer-ui 0.2.0-5`) supporting both whole-disk and **dual-boot alongside Windows** (`--mode alongside` / `use-partition` + dual-console `furrbyte-askpass`), and `326` signed `.fur` packages verified across three QEMU E2E suites (`16/16` CLI, `18/18` GUI Live Autologin/Polkit/Firefox Wayland, and `9/9` Dual-Boot = `43/43 PASS`) alongside a live TUF development repository (`v47`). See the [Live ISO guide](iso/README.md), [installer guide](installer/README.md), [security review](docs/security/alpha-security-review.md), and [project status](docs/development/current-status.md).
 
 ---
 
@@ -34,9 +34,9 @@
 | [`package-manager/`](package-manager/README.md) | `furpkg`, `furrepo`, `libfur`, and the Qt software center | Package installation and TUF synchronization tested (M3/M4) |
 | [`security/`](security/README.md) | Kernel hardening, AppArmor, encryption, firewall, profiles | Alpha baseline tested (M5) |
 | [`privacy/`](privacy/README.md) | Network, DNS, Everyday/Privacy/Isolated profiles | Alpha networking and profiles tested (M6) |
-| [`desktop/`](desktop/README.md) | KDE Plasma 6, Wayland, SDDM, and desktop applications | Alpha desktop tested in QEMU and VMware (M7) |
-| [`installer/`](installer/README.md) | UEFI/GPT/LUKS2/Btrfs installer backend and frontend | CLI and graphical Qt/KDE Polkit encrypted installation verified in QEMU (M8/M10) |
-| [`iso/`](iso/README.md) | Live ISO assembly and VM boot instructions | Deterministic RC2 Developer Alpha image verified (`76d8e15d...`, M9/M10) |
+| [`desktop/`](desktop/README.md) | KDE Plasma 6, Wayland, SDDM, Firefox default config, panel launcher update, desktop apps | Plasma `6.7.6` Wayland + Firefox `161.0.1` + Software Center launcher verified in QEMU |
+| [`installer/`](installer/README.md) | UEFI/GPT/LUKS2/Btrfs installer backend (`libfurinstall`), 4-step EN/RU Qt/QML wizard, dual-console askpass | CLI, GUI wizard, whole-disk, and dual-boot alongside Windows verified in QEMU (`7/7` Rust unit tests, `43/43` E2E checks) |
+| [`iso/`](iso/README.md) | Live ISO assembly, Live autologin overrides, and boot/install instructions | Deterministic Developer Beta 1 image verified (`13f5e4c2...`, 326 signed `.fur` archives, M9/Beta1) |
 | [`infrastructure/`](infrastructure/README.md) | CI, signing workflows, repository server, release engineering | Planned (M2/M4/M10) |
 | [`branding/`](branding/README.md) | Logo, mascot, icons, wallpapers, brand guidelines | Planned (M7+) |
 | `.github/` | CI workflows (`pytest`, `manifest-check`, shell syntax & LF checks), PR/issue templates | **Implemented** |

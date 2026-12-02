@@ -60,7 +60,7 @@ for b in \
   usr/bin/bash usr/bin/sh usr/bin/mount usr/bin/umount usr/bin/mkdir usr/bin/sleep \
   usr/bin/cat usr/bin/grep usr/bin/sed usr/bin/ls usr/bin/echo usr/bin/chmod \
   usr/bin/btrfs usr/sbin/blkid usr/sbin/switch_root usr/sbin/cryptsetup \
-  usr/sbin/dmsetup usr/sbin/losetup usr/sbin/modprobe; do
+  usr/sbin/dmsetup usr/sbin/losetup usr/sbin/modprobe usr/libexec/furrbyte-askpass; do
   copy_bin "$b"
 done
 
@@ -76,6 +76,17 @@ mount -t devtmpfs devtmpfs /dev
 mkdir -p /run/cryptsetup /dev/mapper
 
 CMDLINE="$(cat /proc/cmdline)"
+log_msg() {
+  printf '%s\n' "$1"
+  if [ -c /dev/ttyS0 ] && grep -qE '^ttyS0[[:space:]]' /proc/consoles 2>/dev/null; then
+    case " $CMDLINE " in
+      *" console=tty0 "*)
+        printf '%s\n' "$1" > /dev/ttyS0 2>/dev/null || true
+        ;;
+    esac
+  fi
+}
+
 LUKS_UUID=""
 ROOT_DEV=""
 ROOT_FLAGS="subvol=@"
@@ -90,10 +101,10 @@ for arg in $CMDLINE; do
   esac
 done
 
-echo "[furrbyte-initramfs] Booting Furrbyte Linux (live=${LIVE_MODE}, luks=${LUKS_UUID:-none})"
+log_msg "[furrbyte-initramfs] Booting Furrbyte Linux (live=${LIVE_MODE}, luks=${LUKS_UUID:-none})"
 
 if [ "$LIVE_MODE" = "1" ]; then
-  echo "[furrbyte-initramfs] Waiting for FURRBYTE_LIVE media..."
+  log_msg "[furrbyte-initramfs] Waiting for FURRBYTE_LIVE media..."
   LIVE_DEV=""
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     LIVE_DEV="$(blkid -L FURRBYTE_LIVE 2>/dev/null || true)"
@@ -101,7 +112,7 @@ if [ "$LIVE_MODE" = "1" ]; then
     sleep 1
   done
   if [ -z "$LIVE_DEV" ]; then
-    echo "[furrbyte-initramfs] ERROR: FURRBYTE_LIVE media not found! Dropping to emergency shell."
+    log_msg "[furrbyte-initramfs] ERROR: FURRBYTE_LIVE media not found! Dropping to emergency shell."
     exec /bin/sh
   fi
   mount -o ro "$LIVE_DEV" /mnt/live
@@ -113,7 +124,7 @@ if [ "$LIVE_MODE" = "1" ]; then
   mkdir -p /run/furrbyte-live
   mount --move /mnt/live /run/furrbyte-live || true
 elif [ -n "$LUKS_UUID" ]; then
-  echo "[furrbyte-initramfs] Waiting for LUKS2 device UUID=${LUKS_UUID}..."
+  log_msg "[furrbyte-initramfs] Waiting for LUKS2 device UUID=${LUKS_UUID}..."
   ENC_DEV=""
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     ENC_DEV="$(blkid -U "$LUKS_UUID" 2>/dev/null || true)"
@@ -121,26 +132,30 @@ elif [ -n "$LUKS_UUID" ]; then
     sleep 1
   done
   if [ -z "$ENC_DEV" ]; then
-    echo "[furrbyte-initramfs] ERROR: LUKS2 UUID=${LUKS_UUID} not found! Dropping to shell."
+    log_msg "[furrbyte-initramfs] ERROR: LUKS2 UUID=${LUKS_UUID} not found! Dropping to shell."
     exec /bin/sh
   fi
   UNLOCKED=0
   for attempt in 1 2 3 4 5; do
-    printf 'Furrbyte LUKS2 passphrase (%s): ' "$ENC_DEV"
-    IFS= read -r PASS || PASS=""
-    echo ""
+    if [ -x /usr/libexec/furrbyte-askpass ]; then
+      PASS="$(/usr/libexec/furrbyte-askpass "$ENC_DEV" || true)"
+    else
+      printf 'Furrbyte LUKS2 passphrase (%s): ' "$ENC_DEV"
+      IFS= read -r PASS || PASS=""
+      echo ""
+    fi
     if printf '%s' "$PASS" | cryptsetup open --type luks2 "$ENC_DEV" furrbyte_root -; then
       UNLOCKED=1
       break
     else
-      echo "LUKS2_UNLOCK_FAILED (attempt $attempt)"
+      log_msg "LUKS2_UNLOCK_FAILED (attempt $attempt)"
     fi
   done
   if [ "$UNLOCKED" != "1" ]; then
-    echo "[furrbyte-initramfs] ERROR: Too many failed LUKS2 attempts. Dropping to rescue shell."
+    log_msg "[furrbyte-initramfs] ERROR: Too many failed LUKS2 attempts. Dropping to rescue shell."
     exec /bin/sh
   fi
-  echo "LUKS2_UNLOCK_OK=1"
+  log_msg "LUKS2_UNLOCK_OK=1"
   mount -t btrfs -o "${ROOT_FLAGS},rw" /dev/mapper/furrbyte_root /newroot
   mkdir -p /newroot/home /newroot/var/log /newroot/.snapshots
   mount -t btrfs -o subvol=@home,compress=zstd:1,noatime,rw /dev/mapper/furrbyte_root /newroot/home || true
