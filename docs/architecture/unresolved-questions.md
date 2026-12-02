@@ -29,6 +29,11 @@ This register captures architectural and engineering decisions intentionally lef
 ## Q4: Implementation Language for `furpkg` / `furbuild` / `furverify`
 
 - **Target Decision Milestone:** M2 / M3
+- **Current Proposal:** Recorded in [ADR-0007](design-decisions/ADR-0007-implementation-stack-and-rust-for-furpkg.md) (**Proposed** — pending final acceptance before M3):
+  - **`furpkg`, `libfur`, `furrepo`:** **Rust** (shared `libfur` core for `.fur` format, version rules, verification, and system mutations).
+  - **`furrbyte_build`:** **Python 3** (keep existing tested stdlib orchestrator) + Bash/declarative recipes.
+  - **KDE Desktop UIs / Installer:** **Qt 6 / QML / Kirigami** with a thin C++ layer and Rust backend (CLI first; GUI protocol defined later without premature persistent daemon).
+  - **Installed State DB & Bootstrapping:** Proposed **SQLite** paired with a custom atomic FS install/recovery protocol; verified `stage0` Rust bootstrap + `cargo vendor` offline dependency vendoring.
 - **Context:** `furrbyte_build` M1.0 bootstrap tooling is written in stdlib Python (`3.11+`) for zero-dependency portability during early bootstrap. Target `furpkg` runs on the final OS and performs cryptographic verification, archive extraction, atomic filesystem transactions, and dependency solving.
 - **Options:**
   1. **Rust:** Memory safety, native static/single-binary deployment (no runtime interpreter dependency in minimal base images), mature `ed25519-dalek` / `zstd` / `sha2` crates (note: requires bootstrapping `rustc`/`cargo` in M2/M3).
