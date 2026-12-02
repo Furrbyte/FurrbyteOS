@@ -1,0 +1,74 @@
+# Furrbyte Linux M1 Audit — LFS 13.0 Test Dependencies Lock Manifest
+# Kept strictly separate from M1 target sources (bootstrap/manifests/sources.lock).
+# Required only to execute previously skipped DejaGNU test suites (binutils, gcc, libffi).
+
+schema_version = 1
+
+[[sources]]
+id = "tcl"
+name = "tcl"
+version = "8.6.17"
+filename = "tcl8.6.17-src.tar.gz"
+urls = ["https://downloads.sourceforge.net/tcl/tcl8.6.17-src.tar.gz"]
+license = "TCL"
+verification_status = "pinned"
+sha256 = "a3903371efcce8a405c5c245d029e9f6850258a60fa3761c4d58995610949b31"
+signature_type = "none"
+signature_url = ""
+provenance_method = "upstream-cross-verified"
+provenance_reference = "https://www.linuxfromscratch.org/lfs/downloads/13.0-systemd/md5sums"
+gpg_fingerprint = ""
+provenance_verified_at = "2026-12-02"
+notes = "LFS 13.0 test-only dependency; matches official LFS 13.0 md5sums (1ec3444533f54d0f86cd120058e15e48)"
+
+[[sources]]
+id = "expect"
+name = "expect"
+version = "5.45.4"
+filename = "expect5.45.4.tar.gz"
+urls = ["https://prdownloads.sourceforge.net/expect/expect5.45.4.tar.gz"]
+license = "Public-Domain"
+verification_status = "pinned"
+sha256 = "49a7da83b0bdd9f46d04a04deec19c7767bb9a323e40c4781f89caf760b92c34"
+signature_type = "none"
+signature_url = ""
+provenance_method = "upstream-cross-verified"
+provenance_reference = "https://raw.githubusercontent.com/gentoo/gentoo/master/dev-tcltk/expect/Manifest"
+gpg_fingerprint = ""
+provenance_verified_at = "2026-12-02"
+notes = "LFS 13.0 test-only dependency; SHA-512/BLAKE2B verified against Gentoo Manifest & LFS 13.0 md5sums"
+
+[[sources]]
+id = "expect-gcc15-patch"
+name = "expect-gcc15-patch"
+version = "5.45.4-1"
+filename = "expect-5.45.4-gcc15-1.patch"
+urls = ["https://www.linuxfromscratch.org/patches/lfs/13.0/expect-5.45.4-gcc15-1.patch"]
+license = "MIT"
+verification_status = "pinned"
+sha256 = "ab5fc0af9e2e0f80d7623c1a3a3dbeb1da3d8c9134276792199df401f9eb2cec"
+signature_type = "none"
+signature_url = ""
+provenance_method = "manual-diff-audit"
+provenance_reference = "https://www.linuxfromscratch.org/patches/lfs/13.0/expect-5.45.4-gcc15-1.patch"
+gpg_fingerprint = ""
+provenance_verified_at = "2026-12-02"
+notes = "Full diff line-by-line audited (GCC 15 C23 compatibility prototypes & configure checks)"
+
+[[sources]]
+id = "dejagnu"
+name = "dejagnu"
+version = "1.6.3"
+filename = "dejagnu-1.6.3.tar.gz"
+urls = ["https://ftpmirror.gnu.org/dejagnu/dejagnu-1.6.3.tar.gz"]
+license = "GPL-3.0-or-later"
+verification_status = "pinned"
+sha256 = "87daefacd7958b4a69f88c6856dbd1634261963c414079d0c371f589cd66a2e3"
+signature_type = "gpg-detached"
+signature_url = "https://ftpmirror.gnu.org/dejagnu/dejagnu-1.6.3.tar.gz.sig"
+provenance_method = "gpg-detached"
+provenance_reference = "https://ftpmirror.gnu.org/dejagnu/dejagnu-1.6.3.tar.gz.sig"
+gpg_fingerprint = "D231B45ECB0B7BD8F6E7A682CE9D6843AABACC90"
+allow_expired_key = true
+provenance_verified_at = "2026-12-02"
+notes = "Signed by Jacob Bachmeyer (2021 DejaGnu Release Signing Key) at 2021-06-17 before planned expiration 2022-01-10 (sig_ts < key_exp_ts)"
