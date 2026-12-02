@@ -25,6 +25,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from verify_qemu_boot import SerialSession  # noqa: E402
+from verify_m7_desktop import ppm_to_png, qmp_screendump, start_graphical_test_session  # noqa: E402
 
 
 def spawn_qemu(cmd: list[str], log_path: Path) -> tuple[subprocess.Popen[bytes], SerialSession]:
@@ -54,17 +55,21 @@ def main() -> int:
     ap.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     ap.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     ap.add_argument("--disk-gib", type=int, default=12)
+    ap.add_argument("--screenshots-dir", type=Path, help="Verify Plasma Wayland in both boots and save screenshots")
     args = ap.parse_args()
 
     ws = args.workspace.resolve()
     iso_path = args.iso.resolve()
     args.log_dir.mkdir(parents=True, exist_ok=True)
     args.report.parent.mkdir(parents=True, exist_ok=True)
+    if args.screenshots_dir:
+        args.screenshots_dir.mkdir(parents=True, exist_ok=True)
 
     disk_bytes = args.disk_gib * 1024 * 1024 * 1024
     target_serial = "FURRBYTE-VM-TGT-01"
     luks_pass = "furrbyte-alpha-luks2-pass"
     checks: list[dict[str, Any]] = []
+    screenshots: list[str] = []
 
     def record(cid: str, ok: bool, summary: str) -> None:
         checks.append({"id": cid, "status": "PASS" if ok else "FAIL", "summary": summary})
@@ -72,11 +77,22 @@ def main() -> int:
         if not ok:
             raise AssertionError(f"[{cid}] {summary}")
 
+    def verify_graphical_boot(session: SerialSession, socket: Path, check_id: str) -> None:
+        rc, _ = session.run_cmd("systemctl is-enabled --quiet sddm.service && test -c /dev/dri/card0")
+        record(check_id + "-sddm-enabled", rc == 0, "SDDM is enabled and VirtIO DRM is available")
+        record(check_id + "-session", start_graphical_test_session(session) == 0, "Plasma Wayland started as furuser")
+        ppm = socket.with_suffix(".ppm")
+        png = args.screenshots_dir / f"{check_id}.png"
+        record(check_id + "-screenshot", qmp_screendump(socket, ppm) and ppm_to_png(ppm, png), "Captured the Plasma desktop")
+        screenshots.append(str(png))
+
     passed = False
     with tempfile.TemporaryDirectory(prefix="furrbyte-m89-", dir=str(ws / "tmp")) as tmp_str:
         tmp = Path(tmp_str)
         vars_live = tmp / "OVMF_VARS_live.fd"
         vars_inst = tmp / "OVMF_VARS_inst.fd"
+        live_qmp = tmp / "live.qmp"
+        installed_qmp = tmp / "installed.qmp"
         shutil.copy2(args.ovmf_vars, vars_live)
         shutil.copy2(args.ovmf_vars, vars_inst)
 
@@ -102,8 +118,10 @@ def main() -> int:
             "-device", "ide-cd,drive=cd0,bootindex=1",
             "-drive", f"id=tgt0,if=none,format={disk_fmt},file={target_disk}",
             "-device", f"virtio-blk-pci,drive=tgt0,serial={target_serial},bootindex=2",
-            "-nographic", "-serial", "stdio", "-monitor", "none",
+            "-display", "none", "-serial", "stdio", "-monitor", "none",
         ]
+        if args.screenshots_dir:
+            live_cmd += ["-device", "virtio-vga", "-qmp", f"unix:{live_qmp},server=on,wait=off"]
         proc, sess = spawn_qemu(live_cmd, args.log_dir / "phase1-live-install.log")
         try:
             sess.read_until("furrbyte login:", timeout=180.0)
@@ -115,6 +133,9 @@ def main() -> int:
 
             rc_ov, out_ov = sess.run_cmd("findmnt -n -o FSTYPE / && test -s /etc/machine-id && test -z \"$(find /etc /root /home -name '*.key' 2>/dev/null)\" && (mountpoint -q /run/furrbyte-live || (mkdir -p /run/furrbyte-live && mount -o ro LABEL=FURRBYTE_LIVE /run/furrbyte-live)) && echo LIVE_CLEAN_OK")
             record("m9-live-overlay-and-clean-identity", rc_ov == 0 and "overlay" in out_ov and "LIVE_CLEAN_OK" in out_ov, f"Live root is overlayfs with clean identity & 0 private keys")
+
+            if args.screenshots_dir:
+                verify_graphical_boot(sess, live_qmp, "m9-live-plasma")
 
             rc_pr, out_pr = sess.run_cmd("furrbyte-installer probe --device /dev/vda")
             record(
@@ -169,8 +190,10 @@ def main() -> int:
             "-drive", f"id=tgt0,if=none,format={disk_fmt},file={target_disk}",
             "-device", f"virtio-blk-pci,drive=tgt0,serial={target_serial},bootindex=1",
             "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
-            "-nographic", "-serial", "stdio", "-monitor", "none",
+            "-display", "none", "-serial", "stdio", "-monitor", "none",
         ]
+        if args.screenshots_dir:
+            inst_cmd += ["-device", "virtio-vga", "-qmp", f"unix:{installed_qmp},server=on,wait=off"]
         proc2, sess2 = spawn_qemu(inst_cmd, args.log_dir / "phase2-installed-luks2-boot.log")
         try:
             # Wait for LUKS2 passphrase prompt
@@ -193,6 +216,9 @@ def main() -> int:
             sess2.read_until("Password:", timeout=20.0)
             sess2.send_line("furrbyte-root")
             sess2.read_until("# ", timeout=20.0)
+
+            if args.screenshots_dir:
+                verify_graphical_boot(sess2, installed_qmp, "m8-installed-plasma")
 
             rc_fs, out_fs = sess2.run_cmd(
                 "for m in / /home /var/log /.snapshots /boot/efi; do findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS \"$m\" || exit 1; done && "
@@ -251,6 +277,7 @@ def main() -> int:
         "iso_path": str(iso_path),
         "passed": passed,
         "checks": checks,
+        "screenshots": screenshots,
     }
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"M8+M9 Live ISO -> Encrypted Install Verification: {'PASS' if passed else 'FAIL'}")

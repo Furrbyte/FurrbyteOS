@@ -41,10 +41,11 @@
 
 ## Active Long-Running Processes
 
-- **Local PC (`furrbyte-builder` WSL2):** Phase 7.4 builds in `$WS/work/rootfs-m7-builder` (16 jobs). The resumable script is `$WS/build/build-m7-phase-7.4.sh`, and the latest run is logged in `$WS/logs/m7/phase-7.4-resume-10.log`. Signed packages and the additional source manifest are in `$WS/artifacts/m7/`.
+- **Local PC (`furrbyte-builder` WSL2):** Phase 7.4 builds in `$WS/work/rootfs-m7-builder` (16 jobs). The resumable script is `$WS/build/build-m7-phase-7.4.sh`, and the latest run is logged in `$WS/logs/m7/phase-7.4-resume-16.log`. KWin 6.7.6 passed `.fur` signature verification in `phase-7.4-resume-13.log`. Signed packages and the additional source manifest are in `$WS/artifacts/m7/`.
 - **Graphical rootfs staging:** `$WS/work/rootfs-m7-packaged` is a separate copy of the M5/M6 base. `phase-7.4-rootfs-packages.txt` records the first 136 signed M7 packages installed there. The assembly log confirms success, with Polkit installed separately to retain the audited `pkexec` mode.
 - **Native applications:** Built the Kirigami software center, installer UI and browser and launched them with the Qt offscreen platform. See `$WS/logs/m7/phase-7.4-native-app-smoke.log`. Browser and software center sources are in `f1643a7`.
 - **QEMU and installer verification:** The M7 verifier rejected the console-only M5/M6 image and saved the failure report in `$WS/logs/m7/qemu-m7-baseline-negative.json`. QMP screen capture and PNG encoding were tested independently. The installer built offline and passed its two Rust tests. Offline systemd configuration created the graphical target, SDDM alias and audio user-unit links in a disposable root. The Stage 4 image recipe produced a GPT fixture with a verified SHA-256 using the new output path and kernel options. The graphical installation path still needs a full QEMU run.
+- **M8/M9 regression:** The existing console Live ISO passed all 14 install, detached boot, and signed repository checks again with the updated verifier. See `$WS/logs/m7/qemu-m8-m9-core-regression.json`. For the graphical ISO, the verifier accepts `--screenshots-dir` to require reproducible Plasma Wayland sessions before and after the install.
 
 ---
 
@@ -56,12 +57,13 @@
 - **2026-12-02 — M8 Btrfs Cross-Subvolume `furpkg` & Initramfs `dm-0`:** Installing packages across mounted Btrfs subvolumes (`@` -> `@home`, `@var-log`) hit `EXDEV` (`os error 18`) on `fs::rename`; fixed via `move_path_exdev_safe()` in `package-manager/libfur/src/tx.rs`. Opening LUKS2 from minimal initramfs without `udev` caused `systemd` to wait on `dev-dm-0.device`; resolved cleanly by mounting all 4 subvolumes in initramfs, normalizing cpio ownership to `0:0` (`chmod -R a-s` + `cpio -R 0:0`), and writing `/etc/udev/rules.d/99-furrbyte-dm.rules` (`SYSTEMD_READY="1"`), achieving a 4.8s boot with `0` failed units.
 - **2026-12-02 — M7 Mesa 26.3.1 & glibc 2.43:** Mesa 25.0 conflicted with glibc 2.43 C23 `once_flag`; upgraded to `Mesa 26.3.1` + `wayland 1.24.0` + `wayland-protocols 1.49`, which compiled cleanly alongside `LLVM 19.1.7`, `Xwayland 24.1.6`, and `Qt 6.10.3`.
 - **2026-12-02 — M7 KDE build dependencies:** Built and verified signed Kirigami before `ksvg`. Added Qt Multimedia and Qt Speech for `ktextwidgets` and `libsecret` for `kwallet`. Plasma 6.8.4 requires Qt 6.11. Plasma 6.7.6 accepts the existing Qt 6.10.3 and Wayland 1.24.0, so Phase 7.4 targets that release.
+- **2026-12-02 — M7 Qt runtime and unprivileged GUI:** The desktop targets Qt 6. The optional Qt 5 `kwayland-integration` plugin is outside the build; the Qt 6 `kwayland` library is verified. The software center uses a dedicated argument-free Polkit listing helper for active users when SQLite denies its direct query. The installer reads the disk passphrase over stdin, requires a live initramfs before formatting, and has a desktop launcher. Both Qt apps built and their helper or desktop-entry installation checks passed. Graphical authorization is pending QEMU verification.
 
 ---
 
 ## NEXT_ACTION
 
-1. **Finish M7 Phase 7.4 locally:** Check the latest `phase-7.4-resume-*.log`. Resume with `bash "$WS/build/build-m7-phase-7.4.sh"` after resolving the first failed package, if any. Complete Plasma 6.7.6, SDDM, the KDE apps and Furrbyte application packages. Install the remaining signed archives into `rootfs-m7-packaged`, enable SDDM and the PipeWire user units offline, then create the graphical image with `bootstrap/recipes/stage4/03-uefi-disk-image.sh`, `FURRBYTE_IMAGE_PATH` and `FURRBYTE_KERNEL_IMAGE=vmlinuz-6.18.10-furrbyte-alpha`.
+1. **Finish M7 Phase 7.4 locally:** Check the latest `phase-7.4-resume-*.log`. Resume with `bash "$WS/build/build-m7-phase-7.4.sh"` after resolving the first failed package, if any. Complete Plasma 6.7.6, SDDM, the KDE apps and Furrbyte application packages. Run `$WS/build/assemble-m7-image.py` with the successful build log to install the remaining archives into `rootfs-m7-packaged`, enable SDDM and PipeWire offline, and generate the graphical image.
 2. **Verify M7 in QEMU with VirtIO GPU:** Boot graphical SDDM -> Plasma 6 Wayland as `furuser`, capture QMP screenshots, test Konsole/Dolphin/Kate/System Settings/PipeWire/network/lock-unlock/logout-reboot and `furrbyte-pkg-gui` + `pkexec`.
 3. **Publish final Developer Alpha signed TUF repo locally -> VPS `http://2.27.106.95:8080`.**
 4. **Re-pack final M9/M10 UEFI Live ISO with KDE Plasma 6 and execute full 9-step M10 Developer Alpha E2E verification + SBOM + security advisory check + reproducibility report.**

@@ -105,6 +105,22 @@ def ppm_to_png(ppm_path: Path, png_path: Path) -> bool:
     return True
 
 
+def start_graphical_test_session(session: SerialSession) -> int:
+    status, _ = session.run_cmd(
+        "mkdir -p /etc/sddm.conf.d && "
+        "printf '[Autologin]\\nUser=furuser\\nSession=plasma.desktop\\n' > /etc/sddm.conf.d/99-verify-autologin.conf && "
+        "systemctl restart sddm.service && "
+        "(for attempt in $(seq 1 60); do "
+        "for sid in $(loginctl list-sessions --no-legend | awk '$3 == \"furuser\" {print $1}'); do "
+        "if [ \"$(loginctl show-session \"$sid\" -p Type --value)\" = wayland ] && "
+        "[ \"$(loginctl show-session \"$sid\" -p Service --value)\" = sddm-autologin ] && "
+        "pgrep -u furuser -x kwin_wayland && pgrep -u furuser -x plasmashell; then exit 0; fi; "
+        "done; sleep 1; done; loginctl list-sessions; exit 1)",
+        timeout=90.0,
+    )
+    return status
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Verify Furrbyte M7 KDE Plasma 6 Wayland desktop in QEMU.")
     ap.add_argument("--image", type=Path, required=True)
@@ -199,18 +215,7 @@ def main() -> int:
                 "All KDE Plasma 6 Wayland, apps, PipeWire, and Furrbyte GUI binaries present with 0 missing DSOs",
             )
 
-            rc_sess, _ = sess.run_cmd(
-                "mkdir -p /etc/sddm.conf.d && "
-                "printf '[Autologin]\\nUser=furuser\\nSession=plasma.desktop\\n' > /etc/sddm.conf.d/99-verify-autologin.conf && "
-                "systemctl restart sddm.service && "
-                "(for attempt in $(seq 1 60); do "
-                "for sid in $(loginctl list-sessions --no-legend | awk '$3 == \"furuser\" {print $1}'); do "
-                "if [ \"$(loginctl show-session \"$sid\" -p Type --value)\" = wayland ] && "
-                "[ \"$(loginctl show-session \"$sid\" -p Service --value)\" = sddm-autologin ] && "
-                "pgrep -u furuser -x kwin_wayland && pgrep -u furuser -x plasmashell; then exit 0; fi; "
-                "done; sleep 1; done; loginctl list-sessions; exit 1)",
-                timeout=90.0,
-            )
+            rc_sess = start_graphical_test_session(sess)
             record(
                 "m7-wayland-session-as-furuser",
                 rc_sess == 0,

@@ -553,6 +553,10 @@ pub fn execute_install(
         fs::write(target_mnt.join("etc/fstab"), render_fstab(&esp_uuid, &btrfs_uuid))?;
         fs::write(target_mnt.join("etc/crypttab"), render_crypttab(&luks_uuid))?;
         fs::write(target_mnt.join("etc/hostname"), format!("{}\n", req.hostname))?;
+        if target_mnt.join("usr/lib/os-release").is_file() {
+            let os_release = target_mnt.join("etc/os-release");
+            run_cmd("ln", &["-sfn", "../usr/lib/os-release", os_release.to_str().unwrap()], None)?;
+        }
         // Empty machine-id so installed OS generates unique identity on first boot
         fs::write(target_mnt.join("etc/machine-id"), "")?;
         // Apply requested user and root passwords if chpasswd is available in target rootfs
