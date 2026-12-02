@@ -8,6 +8,12 @@ from pathlib import Path
 from typing import Sequence
 
 from furrbyte_build.host_check import run_host_check
+from furrbyte_build.m2_builder import (
+    DEFAULT_M2_JOBS,
+    build_package,
+    compare_m2_manifests,
+    fetch_package_sources,
+)
 from furrbyte_build.manifest import validate_manifests
 from furrbyte_build.system_builder import (
     DEFAULT_CHROOT_JOBS,
@@ -180,6 +186,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_vnc.add_argument("--stage", type=str, default="stage2", help="Stage label for saved logs/artifacts.")
     p_vnc.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
     p_vnc.add_argument("--report", type=Path, default=None, help="Write JSON report to file.")
+
+    # fetch-package-sources (M2)
+    p_fps = subparsers.add_parser("fetch-package-sources", help="Fetch only declared upstream sources for an M2 recipe.")
+    p_fps.add_argument("--recipe", type=Path, required=True, help="Path to package recipe.toml.")
+    p_fps.add_argument("--sources-dir", type=Path, required=True, help="Destination sources directory.")
+    p_fps.add_argument("--sources", type=Path, default=default_sources, help="Path to sources.lock.")
+    p_fps.add_argument("--force", action="store_true", help="Re-download existing files.")
+    p_fps.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
+    p_fps.add_argument("--report", type=Path, default=None, help="Write JSON report to file.")
+
+    # build-package (M2)
+    p_bp = subparsers.add_parser("build-package", help="Build a single M2 package inside offline ro-rootfs sandbox.")
+    p_bp.add_argument("--recipe", type=Path, required=True, help="Path to package recipe.toml.")
+    p_bp.add_argument("--workspace", type=Path, required=True, help="Isolated ext4 build workspace outside Git.")
+    p_bp.add_argument("--rootfs", type=Path, default=None, help="Target rootfs path (default: <ws>/work/rootfs-m2-base).")
+    p_bp.add_argument("--output-dir", type=Path, default=None, help="External package output dir (default: <ws>/artifacts/m2/packages).")
+    p_bp.add_argument("--jobs", type=int, default=DEFAULT_M2_JOBS, help=f"Parallel jobs (default: {DEFAULT_M2_JOBS}).")
+    p_bp.add_argument("--no-cache", action="store_true", help="Force true clean build without reusing M2 cache.")
+    p_bp.add_argument("--build-id", type=str, default=None, help="Deterministic run identifier.")
+    p_bp.add_argument("--sources", type=Path, default=default_sources, help="Path to sources.lock.")
+    p_bp.add_argument("--keyring-dir", type=Path, default=default_keyring, help="Public key directory (*.asc).")
+    p_bp.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
+    p_bp.add_argument("--report", type=Path, default=None, help="Write JSON report to file.")
+
+    # compare-m2-builds (M2)
+    p_cmp = subparsers.add_parser("compare-m2-builds", help="Compare two M2 file-manifest.json outputs.")
+    p_cmp.add_argument("manifest_a", type=Path, help="First file-manifest.json.")
+    p_cmp.add_argument("manifest_b", type=Path, help="Second file-manifest.json.")
+    p_cmp.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
+    p_cmp.add_argument("--report", type=Path, default=None, help="Write JSON report to file.")
 
     return parser
 
@@ -471,5 +507,56 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"  Summary: {report.summary}")
             print(f"  Log: {report.log_path}")
         return 0 if report.passed else 2
+
+    if args.command == "fetch-package-sources":
+        payload = fetch_package_sources(args.recipe, args.sources, args.sources_dir, force=args.force)
+        _write_report(args.report, payload)
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Fetch Package Sources: {'PASS' if payload['passed'] else 'FAIL'} (ok={payload['succeeded_count']}/{payload['total']})")
+        return 0 if payload["passed"] else 2
+
+    if args.command == "build-package":
+        report = build_package(
+            args.recipe,
+            args.workspace,
+            args.sources,
+            args.keyring_dir,
+            rootfs=args.rootfs,
+            output_dir=args.output_dir,
+            jobs=args.jobs,
+            no_cache=args.no_cache,
+            build_id=args.build_id,
+            repo_root=_find_repo_root(),
+        )
+        payload = report.to_dict()
+        _write_report(args.report, payload)
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Build Package ({report.package_id}): {'PASS' if report.passed else 'FAIL'}")
+            print(f"  Run ID: {report.run_id}")
+            print(f"  Cache Hit: {report.cache_hit} (key={report.cache_key[:16]}...)")
+            print(f"  Staging: {report.staging_dir}")
+            print(f"  Manifest: {report.manifest_path} (sha256={report.manifest_sha256})")
+            print(f"  Report: {report.report_path}")
+            print(f"  Logs: {report.log_dir}")
+            for err in report.errors:
+                print(f"  [FAIL] {err}")
+        return 0 if report.passed else 2
+
+    if args.command == "compare-m2-builds":
+        payload = compare_m2_manifests(args.manifest_a, args.manifest_b)
+        _write_report(args.report, payload)
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"Compare M2 Builds: {'IDENTICAL' if payload['reproducible_bit_for_bit'] else 'DIFFS_FOUND'} "
+                f"(identical={payload['identical_count']}/{payload['total_paths']}, "
+                f"sha256_diffs={payload['sha256_diff_count']}, meta_diffs={payload['metadata_diff_count']})"
+            )
+        return 0 if payload["reproducible_bit_for_bit"] else 2
 
     return 2

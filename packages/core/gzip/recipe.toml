@@ -1,0 +1,40 @@
+# Furrbyte Linux M2 Package Recipe: gzip
+
+schema_version = 1
+
+[package]
+name = "gzip"
+version = "1.14"
+release = 1
+arch = "x86_64"
+license = "GPL-3.0-or-later"
+description = "GNU data compression utilities"
+homepage = "https://www.gnu.org/software/gzip/"
+
+[inputs]
+sources = ["gzip"]
+patches = []
+
+[dependencies]
+build = ["bash", "gcc", "make", "sed"]
+runtime = ["glibc", "bash"]
+
+[build]
+script = "build.sh"
+phases = ["prepare", "build", "check", "install"]
+check_required = true
+source_date_epoch = 1744156800
+default_owner = "root"
+default_group = "root"
+default_uid = 0
+default_gid = 0
+
+[verification]
+expected_files = [
+  "usr/bin/gzip",
+  "usr/bin/gunzip",
+  "usr/bin/zcat",
+]
+elf_binaries = [
+  "usr/bin/gzip",
+]
