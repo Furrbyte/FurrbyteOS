@@ -1,0 +1,4 @@
+[Daemon]
+Autolock=true
+Timeout=10
+LockGrace=5

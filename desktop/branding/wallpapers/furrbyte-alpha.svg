@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b132b"/>
+      <stop offset="50%" stop-color="#1c2541"/>
+      <stop offset="100%" stop-color="#0d1b2a"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="72%" cy="32%" r="48%">
+      <stop offset="0%" stop-color="#3a86ff" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#3a86ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="25%" cy="75%" r="45%">
+      <stop offset="0%" stop-color="#00f5d4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#00f5d4" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <rect width="1920" height="1080" fill="url(#glow1)"/>
+  <rect width="1920" height="1080" fill="url(#glow2)"/>
+  <g stroke="#5bc0be" stroke-opacity="0.14" stroke-width="2" fill="none">
+    <polygon points="960,180 1280,365 1280,735 960,920 640,735 640,365"/>
+    <polygon points="960,260 1210,405 1210,695 960,840 710,695 710,405"/>
+    <polygon points="960,340 1140,445 1140,655 960,760 780,655 780,445"/>
+  </g>
+  <text x="960" y="555" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-size="64" font-weight="700" letter-spacing="10" fill="#e0fbfc" fill-opacity="0.88">FURRBYTE</text>
+  <text x="960" y="605" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-size="22" letter-spacing="6" fill="#98c1d9" fill-opacity="0.72">LINUX DEVELOPER ALPHA</text>
+</svg>

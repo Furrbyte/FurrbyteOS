@@ -1,0 +1,12 @@
+[General]
+ColorScheme=BreezeDark
+Name=Furrbyte Alpha Dark
+font=DejaVu Sans,10,-1,5,400,0,0,0,0,0
+fixed=DejaVu Sans Mono,10,-1,5,400,0,0,0,0,0
+
+[Icons]
+Theme=breeze-dark
+
+[KDE]
+LookAndFeelPackage=org.kde.breezedark.desktop
+SingleClick=false

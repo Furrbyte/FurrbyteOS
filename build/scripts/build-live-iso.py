@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Furrbyte Linux M9 UEFI Live ISO Builder (SquashFS+Zstd + OverlayFS + Recovery + Signed .fur Installer Pool).
+
+Never includes private signing keys, development secrets, or build-host machine-id.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run_cmd(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, env=env, text=True, check=check)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Build bootable UEFI Furrbyte Linux Live ISO.")
+    ap.add_argument("--workspace", type=Path, required=True)
+    ap.add_argument("--rootfs", type=Path, required=True, help="Clean packaged Furrbyte rootfs directory.")
+    ap.add_argument("--packages-dir", type=Path, action="append", required=True, help="Directories containing signed .fur packages to embed on ISO.")
+    ap.add_argument("--installer-bin", type=Path, required=True, help="Compiled Furrbyte furrbyte-installer binary.")
+    ap.add_argument("--initramfs", type=Path, required=True, help="Unified Furrbyte initramfs image.")
+    ap.add_argument("--xorriso", type=Path, required=True, help="Path to xorriso binary.")
+    ap.add_argument("--output", type=Path, required=True, help="Output .iso path.")
+    ap.add_argument("--kernel-rel", type=str, default="6.18.10-furrbyte-alpha")
+    args = ap.parse_args()
+
+    ws = args.workspace.resolve()
+    rootfs = args.rootfs.resolve()
+    out_iso = args.output.resolve()
+    out_iso.parent.mkdir(parents=True, exist_ok=True)
+
+    stage = ws / "build" / "m9-iso-stage"
+    live_root = stage / "live-rootfs"
+    iso_tree = stage / "iso-tree"
+    subprocess.run(["podman", "unshare", "rm", "-rf", str(stage)], check=True)
+    iso_tree.mkdir(parents=True, exist_ok=True)
+    (iso_tree / "live").mkdir(parents=True, exist_ok=True)
+    (iso_tree / "boot" / "grub").mkdir(parents=True, exist_ok=True)
+    (iso_tree / "packages").mkdir(parents=True, exist_ok=True)
+
+    print(f"[M9] Preparing sanitized live rootfs copy from {rootfs}...", flush=True)
+    subprocess.run(
+        [
+            "podman",
+            "unshare",
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            f"""
+            cp -a '{rootfs}' '{live_root}'
+            install -Dm0755 '{args.installer_bin.resolve()}' '{live_root}/usr/bin/furrbyte-installer'
+            # Sanitize identity, live fstab (OverlayFS root), & ensure ZERO private keys leak into the Live ISO
+            : > '{live_root}/etc/machine-id'
+            printf '# Furrbyte Linux Live ISO (OverlayFS root)\n' > '{live_root}/etc/fstab'
+            rm -rf '{live_root}/var/log/journal'/* '{live_root}/tmp'/* '{live_root}/var/tmp'/* '{live_root}/root/.bash_history' '{live_root}/home/furuser/.bash_history'
+            # Fail closed if any private key exists inside sanitized live rootfs
+            if find '{live_root}/etc' '{live_root}/root' '{live_root}/home' -type f -name '*.key' | grep -q .; then
+              echo "FATAL: Private key found inside live rootfs!" >&2
+              exit 1
+            fi
+            """,
+        ],
+        check=True,
+    )
+
+    # Copy kernel & unified initramfs onto ISO
+    vmlinuz = live_root / "boot" / f"vmlinuz-{args.kernel_rel}"
+    if not vmlinuz.is_file():
+        raise FileNotFoundError(f"Missing kernel image: {vmlinuz}")
+    shutil.copy2(vmlinuz, iso_tree / "live" / "vmlinuz")
+    shutil.copy2(args.initramfs.resolve(), iso_tree / "live" / "initramfs.img")
+
+    # Collect latest signed .fur per package name (avoiding duplicate versions of the same package)
+    latest_by_pkg: dict[str, Path] = {}
+    for pdir in args.packages_dir:
+        for fp in sorted(pdir.resolve().glob("*.fur")):
+            # Package filename convention: <name>-<ver>-<rel>-x86_64.fur
+            stem = fp.name.removesuffix("-x86_64.fur")
+            parts = stem.rsplit("-", 2)
+            pkg_name = parts[0] if len(parts) == 3 else stem
+            # Later --packages-dir overrides earlier ones (e.g. M5 kernel 6.18.10-2 overrides M3.3 6.18.10-1)
+            latest_by_pkg[pkg_name] = fp
+
+    for pkg_name, fp in sorted(latest_by_pkg.items()):
+        shutil.copy2(fp, iso_tree / "packages" / fp.name)
+    print(f"[M9] Embedded {len(latest_by_pkg)} signed .fur packages onto ISO /packages/.", flush=True)
+
+    # Build SquashFS+Zstd using Furrbyte's native mksquashfs inside target loader
+    mksquashfs = rootfs / "usr/bin/mksquashfs"
+    ld_linux = rootfs / "usr/lib/ld-linux-x86-64.so.2"
+    ld_path = rootfs / "usr/lib"
+    sqfs_out = iso_tree / "live" / "filesystem.squashfs"
+    print(f"[M9] Compressing SquashFS+Zstd -> {sqfs_out}...", flush=True)
+    subprocess.run(
+        [
+            "podman",
+            "unshare",
+            str(ld_linux),
+            "--inhibit-cache",
+            "--library-path",
+            str(ld_path),
+            str(mksquashfs),
+            str(live_root),
+            str(sqfs_out),
+            "-comp",
+            "zstd",
+            "-Xcompression-level",
+            "6",
+            "-noappend",
+            "-no-progress",
+        ],
+        check=True,
+    )
+
+    # Build GRUB UEFI config (Normal Live + Recovery / Rescue mode) and El Torito EFI boot image
+    grub_cfg = iso_tree / "boot" / "grub" / "grub.cfg"
+    grub_cfg.write_text(
+        "set default=0\n"
+        "set timeout=1\n"
+        "serial --unit=0 --speed=115200\n"
+        "terminal_input serial console\n"
+        "terminal_output serial console\n\n"
+        'menuentry "Furrbyte Linux Live (UEFI)" {\n'
+        "    search --no-floppy --label --set=root FURRBYTE_LIVE\n"
+        '    echo "GRUB: Booting Furrbyte Linux Live ISO..."\n'
+        "    linux /live/vmlinuz furrbyte.live=1 console=tty0 console=ttyS0,115200n8 systemd.show_status=true lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
+        "    initrd /live/initramfs.img\n"
+        "}\n\n"
+        'menuentry "Furrbyte Linux Recovery / Rescue Shell" {\n'
+        "    search --no-floppy --label --set=root FURRBYTE_LIVE\n"
+        '    echo "GRUB: Booting Furrbyte Linux Recovery Mode..."\n'
+        "    linux /live/vmlinuz furrbyte.live=1 systemd.unit=rescue.target console=tty0 console=ttyS0,115200n8 lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
+        "    initrd /live/initramfs.img\n"
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    # Build standalone UEFI BOOTX64.EFI using Furrbyte chroot grub-mkstandalone embedding grub.cfg
+    efi_boot_bin = stage / "BOOTX64.EFI"
+    subprocess.run(
+        [
+            "podman",
+            "unshare",
+            "--",
+            "unshare",
+            "--mount",
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            f"""
+            ROOT='{live_root}'
+            cp '{grub_cfg}' "$ROOT/tmp/live-grub.cfg"
+            chroot "$ROOT" /usr/bin/grub-mkstandalone \
+              -O x86_64-efi \
+              -o /tmp/BOOTX64.EFI \
+              --modules="part_gpt ext2 btrfs fat iso9660 search search_label search_fs_uuid linux normal serial terminal terminfo configfile echo all_video efi_gop" \
+              "boot/grub/grub.cfg=/tmp/live-grub.cfg"
+            cp "$ROOT/tmp/BOOTX64.EFI" '{efi_boot_bin}'
+            rm -f "$ROOT/tmp/live-grub.cfg" "$ROOT/tmp/BOOTX64.EFI"
+            """,
+        ],
+        check=True,
+    )
+
+    # Create FAT16 El Torito UEFI boot image (16 MiB)
+    efiboot_img = iso_tree / "boot" / "efiboot.img"
+    env_mt = {**os.environ, "MTOOLS_SKIP_CHECK": "1"}
+    run_cmd(["truncate", "-s", "16M", str(efiboot_img)])
+    run_cmd(["mkfs.vfat", "-F", "16", "-n", "EFIBOOT", str(efiboot_img)])
+    run_cmd(["mmd", "-i", str(efiboot_img), "::/EFI", "::/EFI/BOOT"], env=env_mt)
+    run_cmd(["mcopy", "-i", str(efiboot_img), str(efi_boot_bin), "::/EFI/BOOT/BOOTX64.EFI"], env=env_mt)
+
+    # Create UEFI-bootable ISO9660 via xorriso
+    print(f"[M9] Creating UEFI Live ISO -> {out_iso}...", flush=True)
+    run_cmd(
+        [
+            str(args.xorriso.resolve()),
+            "-as",
+            "mkisofs",
+            "-iso-level",
+            "3",
+            "-full-iso9660-filenames",
+            "-volid",
+            "FURRBYTE_LIVE",
+            "-eltorito-alt-boot",
+            "-e",
+            "boot/efiboot.img",
+            "-no-emul-boot",
+            "-isohybrid-gpt-basdat",
+            "-output",
+            str(out_iso),
+            str(iso_tree),
+        ]
+    )
+
+    iso_sha = sha256_file(out_iso)
+    iso_size = out_iso.stat().st_size
+    report = {
+        "schema_version": 1,
+        "built_at_utc": datetime.now(timezone.utc).isoformat(),
+        "iso_path": str(out_iso),
+        "iso_sha256": iso_sha,
+        "iso_size_bytes": iso_size,
+        "kernel_release": args.kernel_rel,
+        "embedded_packages_count": len(latest_by_pkg),
+        "sanitized_machine_id": True,
+        "private_keys_present": False,
+    }
+    report_path = out_iso.with_suffix(".json")
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
+    subprocess.run(["podman", "unshare", "rm", "-rf", str(stage)], check=True)
+    print(f"BUILT_LIVE_ISO={out_iso} ({iso_size // (1024*1024)} MiB, sha256={iso_sha})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

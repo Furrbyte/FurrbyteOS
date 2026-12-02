@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Furrbyte Linux M8 + M9 End-to-End QEMU Verification:
+1. Boot UEFI Live ISO (SquashFS+Zstd + OverlayFS) with fresh empty virtual disk (verified serial/size).
+2. Verify clean identity, zero private keys, device safety guardrails, dry-run, and real LUKS2+Btrfs install.
+3. Detach Live ISO completely and boot ONLY the newly installed LUKS2+Btrfs virtual disk.
+4. Verify wrong LUKS2 passphrase rejection, right passphrase unlock, Btrfs subvolumes, AppArmor,
+   nftables, NetworkManager, furpkg, live VPS TUF sync, and full reboot + re-unlock cycle!
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from verify_qemu_boot import SerialSession  # noqa: E402
+
+
+def spawn_qemu(cmd: list[str], log_path: Path) -> tuple[subprocess.Popen[bytes], SerialSession]:
+    import pty
+    master_fd, slave_fd = pty.openpty()
+    proc = subprocess.Popen(cmd, stdin=slave_fd, stdout=slave_fd, stderr=subprocess.STDOUT, close_fds=True)
+    os.close(slave_fd)
+    return proc, SerialSession(proc, master_fd, log_path)
+
+
+def close_qemu(proc: subprocess.Popen[bytes], session: SerialSession) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    session.close()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Verify Furrbyte Live ISO -> LUKS2/Btrfs Install -> Installed Boot in QEMU.")
+    ap.add_argument("--workspace", type=Path, required=True)
+    ap.add_argument("--iso", type=Path, required=True)
+    ap.add_argument("--report", type=Path, required=True)
+    ap.add_argument("--log-dir", type=Path, required=True)
+    ap.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
+    ap.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
+    ap.add_argument("--disk-gib", type=int, default=12)
+    args = ap.parse_args()
+
+    ws = args.workspace.resolve()
+    iso_path = args.iso.resolve()
+    args.log_dir.mkdir(parents=True, exist_ok=True)
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+
+    disk_bytes = args.disk_gib * 1024 * 1024 * 1024
+    target_serial = "FURRBYTE-VM-TGT-01"
+    luks_pass = "furrbyte-alpha-luks2-pass"
+    checks: list[dict[str, Any]] = []
+
+    def record(cid: str, ok: bool, summary: str) -> None:
+        checks.append({"id": cid, "status": "PASS" if ok else "FAIL", "summary": summary})
+        print(f"  [{'PASS' if ok else 'FAIL'}] {cid}: {summary}", flush=True)
+        if not ok:
+            raise AssertionError(f"[{cid}] {summary}")
+
+    passed = False
+    with tempfile.TemporaryDirectory(prefix="furrbyte-m89-", dir=str(ws / "tmp")) as tmp_str:
+        tmp = Path(tmp_str)
+        vars_live = tmp / "OVMF_VARS_live.fd"
+        vars_inst = tmp / "OVMF_VARS_inst.fd"
+        shutil.copy2(args.ovmf_vars, vars_live)
+        shutil.copy2(args.ovmf_vars, vars_inst)
+
+        # Create brand-new empty virtual target disk with explicit size (qcow2 if qemu-img exists, else sparse raw)
+        qemu_img = shutil.which("qemu-img")
+        if qemu_img:
+            target_disk = tmp / "furrbyte-install-target.qcow2"
+            subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", str(target_disk), f"{args.disk_gib}G"], check=True)
+            disk_fmt = "qcow2"
+        else:
+            target_disk = tmp / "furrbyte-install-target.img"
+            subprocess.run(["truncate", "-s", f"{args.disk_gib}G", str(target_disk)], check=True)
+            disk_fmt = "raw"
+
+        # --- PHASE 1: Boot Live ISO + Run M8 Installer ---
+        live_cmd = [
+            "qemu-system-x86_64",
+            "-enable-kvm", "-machine", "q35", "-cpu", "host",
+            "-m", "4096", "-smp", "8",
+            "-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf_code}",
+            "-drive", f"if=pflash,format=raw,file={vars_live}",
+            "-drive", f"id=cd0,if=none,media=cdrom,readonly=on,file={iso_path}",
+            "-device", "ide-cd,drive=cd0,bootindex=1",
+            "-drive", f"id=tgt0,if=none,format={disk_fmt},file={target_disk}",
+            "-device", f"virtio-blk-pci,drive=tgt0,serial={target_serial},bootindex=2",
+            "-nographic", "-serial", "stdio", "-monitor", "none",
+        ]
+        proc, sess = spawn_qemu(live_cmd, args.log_dir / "phase1-live-install.log")
+        try:
+            sess.read_until("furrbyte login:", timeout=180.0)
+            record("m9-live-iso-uefi-boot", True, "Live ISO booted via UEFI -> SquashFS+Zstd + OverlayFS -> systemd login")
+            sess.send_line("root")
+            sess.read_until("Password:", timeout=20.0)
+            sess.send_line("furrbyte-root")
+            sess.read_until("# ", timeout=20.0)
+
+            rc_ov, out_ov = sess.run_cmd("findmnt -n -o FSTYPE / && test -s /etc/machine-id && test -z \"$(find /etc /root /home -name '*.key' 2>/dev/null)\" && (mountpoint -q /run/furrbyte-live || (mkdir -p /run/furrbyte-live && mount -o ro LABEL=FURRBYTE_LIVE /run/furrbyte-live)) && echo LIVE_CLEAN_OK")
+            record("m9-live-overlay-and-clean-identity", rc_ov == 0 and "overlay" in out_ov and "LIVE_CLEAN_OK" in out_ov, f"Live root is overlayfs with clean identity & 0 private keys")
+
+            rc_pr, out_pr = sess.run_cmd("furrbyte-installer probe --device /dev/vda")
+            record(
+                "m8-probe-target-disk",
+                rc_pr == 0 and target_serial in out_pr and str(disk_bytes) in out_pr,
+                f"Probed /dev/vda serial={target_serial} size={disk_bytes}",
+            )
+
+            # Negative guardrail test: wrong serial MUST fail closed
+            rc_neg, _ = sess.run_cmd(
+                f"furrbyte-installer plan --target-device /dev/vda --expect-serial WRONG-SERIAL "
+                f"--expect-size-bytes {disk_bytes} --luks-passphrase '{luks_pass}' "
+                f"--packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub"
+            )
+            record("m8-safety-rejects-wrong-serial", rc_neg != 0, f"Wrong serial rejected fail-closed (rc={rc_neg})")
+
+            # Dry-run test: zero disk writes
+            rc_dry, out_dry = sess.run_cmd(
+                f"furrbyte-installer install --dry-run --target-device /dev/vda --expect-serial {target_serial} "
+                f"--expect-size-bytes {disk_bytes} --luks-passphrase '{luks_pass}' "
+                f"--packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub "
+                f"--initramfs /run/furrbyte-live/live/initramfs.img"
+            )
+            record("m8-dry-run-validated", rc_dry == 0 and "DRY_RUN_VALIDATED" in out_dry, "Installer dry-run validated with zero disk writes")
+
+            # Real destructive install onto explicit virtual disk
+            rc_ins, out_ins = sess.run_cmd(
+                f"furrbyte-installer install --confirm-destructive-format --target-device /dev/vda --expect-serial {target_serial} "
+                f"--expect-size-bytes {disk_bytes} --hostname furrbyte-installed --username furuser "
+                f"--luks-passphrase '{luks_pass}' --packages-dir /run/furrbyte-live/packages "
+                f"--pubkey /etc/furpkg/dev-pkg.pub --initramfs /run/furrbyte-live/live/initramfs.img "
+                f"--report-out /tmp/install-report.json",
+                timeout=360.0,
+            )
+            record("m8-luks2-btrfs-install-complete", rc_ins == 0 and "INSTALLED_OK" in out_ins, "Installed GPT+ESP+LUKS2+Btrfs+signed .fur packages onto /dev/vda")
+
+            sess.send_line("systemctl poweroff; exit")
+            deadline = time.monotonic() + 45.0
+            while proc.poll() is None and time.monotonic() < deadline:
+                sess._pump(0.2)
+            record("m9-live-poweroff-clean", proc.poll() == 0, f"Live ISO shut down cleanly (rc={proc.poll()})")
+        finally:
+            close_qemu(proc, sess)
+
+        # --- PHASE 2: DETACH Live ISO! Boot ONLY the installed LUKS2+Btrfs virtual disk ---
+        inst_cmd = [
+            "qemu-system-x86_64",
+            "-enable-kvm", "-machine", "q35", "-cpu", "host",
+            "-m", "4096", "-smp", "4",
+            "-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf_code}",
+            "-drive", f"if=pflash,format=raw,file={vars_inst}",
+            "-drive", f"id=tgt0,if=none,format={disk_fmt},file={target_disk}",
+            "-device", f"virtio-blk-pci,drive=tgt0,serial={target_serial},bootindex=1",
+            "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+            "-nographic", "-serial", "stdio", "-monitor", "none",
+        ]
+        proc2, sess2 = spawn_qemu(inst_cmd, args.log_dir / "phase2-installed-luks2-boot.log")
+        try:
+            # Wait for LUKS2 passphrase prompt
+            sess2.read_until("Furrbyte LUKS2 passphrase", timeout=120.0)
+            # Negative test: wrong passphrase MUST fail and re-prompt
+            sess2.send_line("wrong-passphrase-test")
+            sess2.read_until("LUKS2_UNLOCK_FAILED", timeout=30.0)
+            record("m8-luks2-rejects-wrong-passphrase", True, "Initramfs rejected wrong LUKS2 passphrase and re-prompted")
+
+            # Correct passphrase -> unlock + mount Btrfs subvol=@ + boot systemd
+            sess2.read_until("Furrbyte LUKS2 passphrase", timeout=30.0)
+            sess2.send_line(luks_pass)
+            sess2.read_until("LUKS2_UNLOCK_OK=1", timeout=45.0)
+            record("m8-luks2-unlock-succeeded", True, "LUKS2 unlocked cleanly with correct passphrase")
+
+            sess2.read_until("furrbyte-installed login:", timeout=120.0)
+            record("m8-installed-boot-without-iso", True, "Installed LUKS2+Btrfs system booted cleanly with Live ISO detached")
+
+            sess2.send_line("root")
+            sess2.read_until("Password:", timeout=20.0)
+            sess2.send_line("furrbyte-root")
+            sess2.read_until("# ", timeout=20.0)
+
+            rc_fs, out_fs = sess2.run_cmd(
+                "for m in / /home /var/log /.snapshots /boot/efi; do findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS \"$m\" || exit 1; done && "
+                "cryptsetup status furrbyte_root | head -n 5 && "
+                "aa-enabled && nft list table inet furrbyte_filter | grep -q 'policy drop' && "
+                "systemctl --failed --no-pager | grep -q '0 loaded units listed' && "
+                "furpkg list --root / --allow-live-root | wc -l && "
+                "echo INSTALLED_SYSTEM_VERIFIED=1"
+            )
+            record(
+                "m8-btrfs-subvols-security-and-furpkg",
+                rc_fs == 0 and "btrfs" in out_fs and "subvol=/@" in out_fs and "subvol=/@home" in out_fs and "INSTALLED_SYSTEM_VERIFIED=1" in out_fs,
+                "Verified Btrfs @/@home/@var-log/@snapshots, LUKS2, AppArmor, nftables, 0 failed units, and furpkg",
+            )
+
+            # Live networking + remote VPS TUF repo check from installed encrypted system!
+            rc_net, out_net = sess2.run_cmd(
+                "for i in $(seq 1 20); do ip -4 addr show | grep -q '10\\.0\\.2\\.' && break; sleep 1; done; "
+                "furpkg repo-add --root / --allow-live-root --name vps-dev --url http://2.27.106.95:8080 --trusted-root /etc/furpkg/dev-repo-root.json && "
+                "furpkg --now-utc 2026-12-02T10:00:00Z repo-sync --root / --allow-live-root --name vps-dev && "
+                "echo INSTALLED_NET_TUF_OK=1"
+            )
+            record("m8-installed-net-and-vps-tuf", rc_net == 0 and "INSTALLED_NET_TUF_OK=1" in out_net, "Installed OS synced live signed TUF repo from 2.27.106.95:8080")
+
+            # Reboot persistence test: reboot -> re-unlock LUKS2 -> login -> poweroff
+            sess2.cursor = len(sess2.clean_history)
+            sess2.send_line("systemctl reboot")
+            sess2.read_until("Furrbyte LUKS2 passphrase", timeout=120.0)
+            sess2.send_line(luks_pass)
+            sess2.read_until("furrbyte-installed login:", timeout=120.0)
+            sess2.send_line("furuser")
+            sess2.read_until("Password:", timeout=20.0)
+            sess2.send_line("furrbyte")
+            sess2.read_until("$ ", timeout=20.0)
+            rc_u, out_u = sess2.run_cmd("id && hostname")
+            record("m8-post-reboot-furuser-login", rc_u == 0 and "uid=1000(furuser)" in out_u and "furrbyte-installed" in out_u, "Post-reboot LUKS2 unlock & furuser login verified")
+
+            sess2.send_line("exit")
+            sess2.read_until("furrbyte-installed login:", timeout=20.0)
+            sess2.send_line("root")
+            sess2.read_until("Password:", timeout=20.0)
+            sess2.send_line("furrbyte-root")
+            sess2.read_until("# ", timeout=20.0)
+            sess2.send_line("systemctl poweroff; exit")
+            deadline = time.monotonic() + 45.0
+            while proc2.poll() is None and time.monotonic() < deadline:
+                sess2._pump(0.2)
+            record("m8-installed-poweroff-clean", proc2.poll() == 0, f"Installed system powered off cleanly (rc={proc2.poll()})")
+            passed = True
+        finally:
+            close_qemu(proc2, sess2)
+
+    report = {
+        "schema_version": 1,
+        "verified_at_utc": datetime.now(timezone.utc).isoformat(),
+        "iso_path": str(iso_path),
+        "passed": passed,
+        "checks": checks,
+    }
+    args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(f"M8+M9 Live ISO -> Encrypted Install Verification: {'PASS' if passed else 'FAIL'}")
+    return 0 if passed else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

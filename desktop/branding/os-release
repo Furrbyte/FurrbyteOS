@@ -1,0 +1,10 @@
+NAME="Furrbyte Linux"
+PRETTY_NAME="Furrbyte Linux Developer Alpha"
+ID=furrbyte
+VERSION="0.1-alpha"
+VERSION_ID="0.1"
+VERSION_CODENAME=alpha
+ANSI_COLOR="1;36"
+HOME_URL="https://github.com/Furrbyte/FurrbyteOS"
+BUG_REPORT_URL="https://github.com/Furrbyte/FurrbyteOS/issues"
+LOGO=furrbyte-logo

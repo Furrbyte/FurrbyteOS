@@ -3,7 +3,7 @@
 
 abi <abi/4.0>,
 
-/usr/lib/systemd/systemd-timesyncd {
+/usr/lib/systemd/systemd-timesyncd flags=(attach_disconnected) {
   capability sys_time,
   capability setuid,
   capability setgid,
@@ -34,6 +34,7 @@ abi <abi/4.0>,
   /etc/group r,
   /run/systemd/** rw,
   /var/lib/systemd/timesync/** rwk,
+  /usr/share/zoneinfo/** r,
   /proc/** r,
   /sys/** r,
   /dev/null rw,

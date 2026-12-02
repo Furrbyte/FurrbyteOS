@@ -1,0 +1,38 @@
+#!/bin/sh
+# Narrow privileged helper invoked exclusively via pkexec by furrbyte-pkg-gui.
+# Validates subcommand and argument syntax strictly before delegating to /usr/bin/furpkg.
+set -eu
+
+CMD="${1:-}"
+validate_ident() {
+  case "$1" in
+    *[!a-zA-Z0-9._+-]*|"")
+      echo "ERROR: Invalid identifier: $1" >&2
+      exit 2
+      ;;
+  esac
+}
+
+case "$CMD" in
+  repo-sync)
+    REPO="${2:-}"
+    validate_ident "$REPO"
+    exec /usr/bin/furpkg repo-sync --root / --allow-live-root --name "$REPO"
+    ;;
+  repo-install)
+    REPO="${2:-}"
+    PKG="${3:-}"
+    validate_ident "$REPO"
+    validate_ident "$PKG"
+    exec /usr/bin/furpkg repo-install --root / --allow-live-root --name "$REPO" --pubkey /etc/furpkg/dev-pkg.pub "$PKG"
+    ;;
+  remove)
+    PKG="${2:-}"
+    validate_ident "$PKG"
+    exec /usr/bin/furpkg remove --root / --allow-live-root "$PKG"
+    ;;
+  *)
+    echo "ERROR: Unsupported helper action: $CMD" >&2
+    exit 2
+    ;;
+esac

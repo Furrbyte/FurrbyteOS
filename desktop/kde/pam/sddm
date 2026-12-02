@@ -1,0 +1,5 @@
+auth      include   system-auth
+account   include   system-auth
+password  include   system-auth
+session   required  pam_limits.so
+session   include   system-auth

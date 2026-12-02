@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Furrbyte Software Center
+Comment=Manage signed .fur packages via furpkg
+Exec=/usr/bin/furrbyte-pkg-gui
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;Qt;KDE;

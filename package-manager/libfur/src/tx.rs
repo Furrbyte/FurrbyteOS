@@ -459,7 +459,7 @@ fn execute_single_install_or_upgrade(
         match entry.entry_type {
             FileEntryType::File => {
                 let staged_file = staging_abs.join(&entry.path);
-                fs::rename(&staged_file, &actual_abs)?;
+                move_path_exdev_safe(&staged_file, &actual_abs)?;
                 tx.placed_paths.push(actual_rel.clone());
             }
             FileEntryType::Symlink => {
@@ -840,7 +840,7 @@ pub fn recover_root(root: &Path, allow_live_root: bool) -> FurResult<RecoverRepo
                     if fs::symlink_metadata(&dst).is_ok() {
                         let _ = fs::remove_file(&dst);
                     }
-                    fs::rename(&src, &dst)?;
+                    move_path_exdev_safe(&src, &dst)?;
                     restored_paths.push(rel.clone());
                 }
             }
@@ -907,11 +907,42 @@ fn cleanup_tx_dirs(root: &Path, tx: &ActiveTransaction) -> FurResult<()> {
     Ok(())
 }
 
+/// Rename `src` -> `dst`, falling back to atomic copy+rename when crossing mount boundaries (EXDEV),
+/// such as Btrfs subvolumes (`@` -> `@home`, `@var-log`) or separate `/boot` partitions.
+fn move_path_exdev_safe(src: &Path, dst: &Path) -> FurResult<()> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(18) => {
+            let meta = fs::symlink_metadata(src)?;
+            let parent = dst.parent().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "destination has no parent")
+            })?;
+            let fname = dst
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("entry");
+            let tmp = parent.join(format!(".furpkg-xdev-{fname}.tmp"));
+            let _ = fs::remove_file(&tmp);
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(src)?;
+                std::os::unix::fs::symlink(&target, &tmp)?;
+            } else {
+                fs::copy(src, &tmp)?;
+                fs::set_permissions(&tmp, meta.permissions())?;
+            }
+            fs::rename(&tmp, dst)?;
+            let _ = fs::remove_file(src);
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn backup_path_to(src: &Path, dst: &Path) -> FurResult<()> {
     if let Some(p) = dst.parent() {
         fs::create_dir_all(p)?;
     }
-    fs::rename(src, dst)?;
+    move_path_exdev_safe(src, dst)?;
     Ok(())
 }
 
