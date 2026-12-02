@@ -1,0 +1,1102 @@
+# Furrbyte Linux M1 Bootstrap — Build Dependency DAG
+# Separates multi-pass bootstrap units from unique upstream source entries in
+# bootstrap/manifests/sources.lock.
+
+schema_version = 1
+
+stages = [
+    "bootstrap-toolchain",
+    "cross-temp-tools",
+    "chroot-temp-tools",
+    "base-system",
+    "kernel-boot",
+]
+
+# ==============================================================================
+# Stage 0: bootstrap-toolchain (Host -> x86_64-furrbyte-linux-gnu cross-tools)
+# ==============================================================================
+
+[[steps]]
+id = "binutils-pass1"
+stage = "bootstrap-toolchain"
+order_hint = 10
+sources = ["binutils"]
+depends_on = []
+target = "cross-tools"
+recipe_status = "implemented"
+description = "Build Stage 1 cross-assembler and cross-linker targeting x86_64-furrbyte-linux-gnu"
+
+[[steps]]
+id = "gcc-pass1"
+stage = "bootstrap-toolchain"
+order_hint = 20
+sources = ["gcc", "gmp", "mpfr", "mpc"]
+depends_on = ["binutils-pass1"]
+target = "cross-tools"
+recipe_status = "implemented"
+description = "Build freestanding Stage 1 C/C++ cross-compiler without target libc"
+
+[[steps]]
+id = "linux-api-headers"
+stage = "bootstrap-toolchain"
+order_hint = 30
+sources = ["linux"]
+depends_on = []
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Install sanitized Linux 6.18.10 UAPI headers into target sysroot"
+
+[[steps]]
+id = "glibc-bootstrap"
+stage = "bootstrap-toolchain"
+order_hint = 40
+sources = ["glibc", "glibc-fhs-patch"]
+depends_on = ["gcc-pass1", "linux-api-headers"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile target glibc 2.43 into target sysroot with FHS patch"
+
+[[steps]]
+id = "libstdc++-pass1"
+stage = "bootstrap-toolchain"
+order_hint = 50
+sources = ["gcc"]
+depends_on = ["glibc-bootstrap"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile target libstdc++ against bootstrap glibc"
+
+# ==============================================================================
+# Stage 1: cross-temp-tools (Cross-compiled minimal rootfs tools)
+# ==============================================================================
+
+[[steps]]
+id = "m4-temp"
+stage = "cross-temp-tools"
+order_hint = 10
+sources = ["m4"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary m4"
+
+[[steps]]
+id = "ncurses-temp"
+stage = "cross-temp-tools"
+order_hint = 20
+sources = ["ncurses"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary ncurses and tic"
+
+[[steps]]
+id = "bash-temp"
+stage = "cross-temp-tools"
+order_hint = 30
+sources = ["bash"]
+depends_on = ["ncurses-temp"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary Bash and /bin/sh symlink"
+
+[[steps]]
+id = "coreutils-temp"
+stage = "cross-temp-tools"
+order_hint = 40
+sources = ["coreutils"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary GNU Coreutils"
+
+[[steps]]
+id = "diffutils-temp"
+stage = "cross-temp-tools"
+order_hint = 50
+sources = ["diffutils"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary Diffutils"
+
+[[steps]]
+id = "file-temp"
+stage = "cross-temp-tools"
+order_hint = 60
+sources = ["file"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary file utility"
+
+[[steps]]
+id = "findutils-temp"
+stage = "cross-temp-tools"
+order_hint = 70
+sources = ["findutils"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary Findutils"
+
+[[steps]]
+id = "gawk-temp"
+stage = "cross-temp-tools"
+order_hint = 80
+sources = ["gawk"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary Gawk"
+
+[[steps]]
+id = "grep-temp"
+stage = "cross-temp-tools"
+order_hint = 90
+sources = ["grep"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary Grep"
+
+[[steps]]
+id = "gzip-temp"
+stage = "cross-temp-tools"
+order_hint = 100
+sources = ["gzip"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary Gzip"
+
+[[steps]]
+id = "make-temp"
+stage = "cross-temp-tools"
+order_hint = 110
+sources = ["make"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary GNU Make"
+
+[[steps]]
+id = "patch-temp"
+stage = "cross-temp-tools"
+order_hint = 120
+sources = ["patch"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary Patch"
+
+[[steps]]
+id = "sed-temp"
+stage = "cross-temp-tools"
+order_hint = 130
+sources = ["sed"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary Sed"
+
+[[steps]]
+id = "tar-temp"
+stage = "cross-temp-tools"
+order_hint = 140
+sources = ["tar"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary Tar"
+
+[[steps]]
+id = "xz-temp"
+stage = "cross-temp-tools"
+order_hint = 150
+sources = ["xz"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile temporary XZ Utils"
+
+[[steps]]
+id = "binutils-pass2"
+stage = "cross-temp-tools"
+order_hint = 160
+sources = ["binutils"]
+depends_on = ["libstdc++-pass1"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile native Binutils for chroot target"
+
+[[steps]]
+id = "gcc-pass2"
+stage = "cross-temp-tools"
+order_hint = 170
+sources = ["gcc", "gmp", "mpfr", "mpc"]
+depends_on = ["binutils-pass2"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Cross-compile native GCC + libstdc++ for chroot target"
+
+# ==============================================================================
+# Stage 2: chroot-temp-tools (Built inside isolated chroot/userns target)
+# ==============================================================================
+
+[[steps]]
+id = "gettext-temp"
+stage = "chroot-temp-tools"
+order_hint = 10
+sources = ["gettext"]
+depends_on = [
+    "gcc-pass2",
+    "bash-temp",
+    "coreutils-temp",
+    "make-temp",
+    "sed-temp",
+    "grep-temp",
+    "gawk-temp",
+    "tar-temp",
+    "xz-temp",
+    "gzip-temp",
+    "patch-temp",
+    "diffutils-temp",
+    "findutils-temp",
+    "file-temp",
+    "m4-temp",
+]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Build minimal Gettext tools inside chroot"
+
+[[steps]]
+id = "bison-temp"
+stage = "chroot-temp-tools"
+order_hint = 20
+sources = ["bison"]
+depends_on = ["gettext-temp"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Build temporary Bison inside chroot"
+
+[[steps]]
+id = "perl-temp"
+stage = "chroot-temp-tools"
+order_hint = 30
+sources = ["perl"]
+depends_on = ["bison-temp"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Build temporary Perl inside chroot"
+
+[[steps]]
+id = "python-temp"
+stage = "chroot-temp-tools"
+order_hint = 40
+sources = ["python"]
+depends_on = ["perl-temp"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Build temporary Python 3 inside chroot"
+
+[[steps]]
+id = "texinfo-temp"
+stage = "chroot-temp-tools"
+order_hint = 50
+sources = ["texinfo"]
+depends_on = ["perl-temp"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Build temporary Texinfo inside chroot"
+
+[[steps]]
+id = "util-linux-temp"
+stage = "chroot-temp-tools"
+order_hint = 60
+sources = ["util-linux"]
+depends_on = ["python-temp", "texinfo-temp"]
+target = "temp-rootfs"
+recipe_status = "implemented"
+description = "Build temporary util-linux inside chroot"
+
+# ==============================================================================
+# Stage 3: base-system (Final native target userspace packages)
+# ==============================================================================
+
+[[steps]]
+id = "iana-etc"
+stage = "base-system"
+order_hint = 10
+sources = ["iana-etc"]
+depends_on = ["util-linux-temp"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Install /etc/services and /etc/protocols data"
+
+[[steps]]
+id = "tzdata"
+stage = "base-system"
+order_hint = 20
+sources = ["tzdata"]
+depends_on = ["iana-etc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Install timezone database"
+
+[[steps]]
+id = "glibc"
+stage = "base-system"
+order_hint = 30
+sources = ["glibc", "glibc-fhs-patch"]
+depends_on = ["tzdata"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final target glibc 2.43"
+
+[[steps]]
+id = "zlib"
+stage = "base-system"
+order_hint = 40
+sources = ["zlib"]
+depends_on = ["glibc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final zlib compression library"
+
+[[steps]]
+id = "bzip2"
+stage = "base-system"
+order_hint = 50
+sources = ["bzip2"]
+depends_on = ["glibc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final bzip2 compression utilities and library"
+
+[[steps]]
+id = "xz"
+stage = "base-system"
+order_hint = 60
+sources = ["xz"]
+depends_on = ["glibc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final XZ / liblzma"
+
+[[steps]]
+id = "lz4"
+stage = "base-system"
+order_hint = 70
+sources = ["lz4"]
+depends_on = ["glibc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final LZ4 library and CLI"
+
+[[steps]]
+id = "zstd"
+stage = "base-system"
+order_hint = 80
+sources = ["zstd"]
+depends_on = ["zlib", "xz", "lz4"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Zstandard library and CLI"
+
+[[steps]]
+id = "file"
+stage = "base-system"
+order_hint = 90
+sources = ["file"]
+depends_on = ["zlib", "bzip2", "xz", "zstd"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final file / libmagic"
+
+[[steps]]
+id = "readline"
+stage = "base-system"
+order_hint = 100
+sources = ["readline"]
+depends_on = ["glibc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Readline"
+
+[[steps]]
+id = "m4"
+stage = "base-system"
+order_hint = 110
+sources = ["m4"]
+depends_on = ["glibc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU M4"
+
+[[steps]]
+id = "bc"
+stage = "base-system"
+order_hint = 120
+sources = ["bc"]
+depends_on = ["readline"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final bc calculator needed for kernel builds"
+
+[[steps]]
+id = "flex"
+stage = "base-system"
+order_hint = 130
+sources = ["flex"]
+depends_on = ["m4"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Flex lexical analyzer"
+
+[[steps]]
+id = "pkgconf"
+stage = "base-system"
+order_hint = 140
+sources = ["pkgconf"]
+depends_on = ["glibc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final pkgconf / pkg-config provider"
+
+[[steps]]
+id = "binutils"
+stage = "base-system"
+order_hint = 150
+sources = ["binutils"]
+depends_on = ["zlib", "zstd", "pkgconf"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final native GNU Binutils"
+
+[[steps]]
+id = "gmp"
+stage = "base-system"
+order_hint = 160
+sources = ["gmp"]
+depends_on = ["m4", "binutils"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GMP multiprecision library"
+
+[[steps]]
+id = "mpfr"
+stage = "base-system"
+order_hint = 170
+sources = ["mpfr"]
+depends_on = ["gmp"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final MPFR library"
+
+[[steps]]
+id = "mpc"
+stage = "base-system"
+order_hint = 180
+sources = ["mpc"]
+depends_on = ["mpfr"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final MPC library"
+
+[[steps]]
+id = "attr"
+stage = "base-system"
+order_hint = 190
+sources = ["attr"]
+depends_on = ["glibc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final extended attributes library"
+
+[[steps]]
+id = "acl"
+stage = "base-system"
+order_hint = 200
+sources = ["acl"]
+depends_on = ["attr"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final POSIX ACL library"
+
+[[steps]]
+id = "libcap"
+stage = "base-system"
+order_hint = 210
+sources = ["libcap"]
+depends_on = ["attr"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final POSIX capabilities library"
+
+[[steps]]
+id = "libxcrypt"
+stage = "base-system"
+order_hint = 220
+sources = ["libxcrypt"]
+depends_on = ["glibc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final modern password hashing library"
+
+[[steps]]
+id = "shadow"
+stage = "base-system"
+order_hint = 230
+sources = ["shadow"]
+depends_on = ["acl", "attr", "libcap", "libxcrypt"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final shadow user/password/login management utilities"
+
+[[steps]]
+id = "gcc"
+stage = "base-system"
+order_hint = 240
+sources = ["gcc"]
+depends_on = ["binutils", "gmp", "mpfr", "mpc", "zlib", "zstd"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final native GCC 15.2.0 compiler"
+
+[[steps]]
+id = "ncurses"
+stage = "base-system"
+order_hint = 250
+sources = ["ncurses"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final ncurses terminal libraries"
+
+[[steps]]
+id = "sed"
+stage = "base-system"
+order_hint = 260
+sources = ["sed"]
+depends_on = ["acl", "gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Sed"
+
+[[steps]]
+id = "psmisc"
+stage = "base-system"
+order_hint = 270
+sources = ["psmisc"]
+depends_on = ["ncurses"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final process inspection utilities"
+
+[[steps]]
+id = "gettext"
+stage = "base-system"
+order_hint = 280
+sources = ["gettext"]
+depends_on = ["acl", "ncurses", "gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Gettext"
+
+[[steps]]
+id = "bison"
+stage = "base-system"
+order_hint = 290
+sources = ["bison"]
+depends_on = ["gettext"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Bison"
+
+[[steps]]
+id = "grep"
+stage = "base-system"
+order_hint = 300
+sources = ["grep"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Grep"
+
+[[steps]]
+id = "bash"
+stage = "base-system"
+order_hint = 310
+sources = ["bash"]
+depends_on = ["readline", "ncurses"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Bash 5.3 interactive shell"
+
+[[steps]]
+id = "libtool"
+stage = "base-system"
+order_hint = 320
+sources = ["libtool"]
+depends_on = ["m4", "gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Libtool"
+
+[[steps]]
+id = "gdbm"
+stage = "base-system"
+order_hint = 330
+sources = ["gdbm"]
+depends_on = ["readline"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GDBM"
+
+[[steps]]
+id = "gperf"
+stage = "base-system"
+order_hint = 340
+sources = ["gperf"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU gperf"
+
+[[steps]]
+id = "expat"
+stage = "base-system"
+order_hint = 350
+sources = ["expat"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Expat XML parser"
+
+[[steps]]
+id = "perl"
+stage = "base-system"
+order_hint = 360
+sources = ["perl"]
+depends_on = ["gdbm", "zlib", "bzip2", "libxcrypt"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Perl"
+
+[[steps]]
+id = "autoconf"
+stage = "base-system"
+order_hint = 370
+sources = ["autoconf"]
+depends_on = ["m4", "perl"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Autoconf"
+
+[[steps]]
+id = "automake"
+stage = "base-system"
+order_hint = 380
+sources = ["automake"]
+depends_on = ["autoconf"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Automake"
+
+[[steps]]
+id = "openssl"
+stage = "base-system"
+order_hint = 390
+sources = ["openssl"]
+depends_on = ["perl", "zlib"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final OpenSSL cryptography libraries"
+
+[[steps]]
+id = "elfutils"
+stage = "base-system"
+order_hint = 400
+sources = ["elfutils"]
+depends_on = ["zlib", "bzip2", "xz", "zstd"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final libelf / elfutils"
+
+[[steps]]
+id = "libffi"
+stage = "base-system"
+order_hint = 410
+sources = ["libffi"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final libffi"
+
+[[steps]]
+id = "python"
+stage = "base-system"
+order_hint = 420
+sources = ["python"]
+depends_on = [
+    "expat",
+    "libffi",
+    "openssl",
+    "readline",
+    "gdbm",
+    "bzip2",
+    "xz",
+    "zlib",
+    "libxcrypt",
+]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Python 3 runtime"
+
+[[steps]]
+id = "flit-core"
+stage = "base-system"
+order_hint = 430
+sources = ["flit-core"]
+depends_on = ["python"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Install flit_core Python PEP517 backend"
+
+[[steps]]
+id = "packaging"
+stage = "base-system"
+order_hint = 440
+sources = ["packaging"]
+depends_on = ["flit-core"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Install Python packaging module"
+
+[[steps]]
+id = "wheel"
+stage = "base-system"
+order_hint = 450
+sources = ["wheel"]
+depends_on = ["packaging", "flit-core"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Install Python wheel build tool"
+
+[[steps]]
+id = "setuptools"
+stage = "base-system"
+order_hint = 460
+sources = ["setuptools"]
+depends_on = ["wheel", "packaging"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Install Python setuptools"
+
+[[steps]]
+id = "ninja"
+stage = "base-system"
+order_hint = 470
+sources = ["ninja"]
+depends_on = ["python"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Ninja build tool"
+
+[[steps]]
+id = "meson"
+stage = "base-system"
+order_hint = 480
+sources = ["meson"]
+depends_on = ["setuptools", "ninja"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Install Meson build system for systemd and kmod"
+
+[[steps]]
+id = "kmod"
+stage = "base-system"
+order_hint = 490
+sources = ["kmod"]
+depends_on = ["openssl", "xz", "zlib", "zstd", "meson"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Linux kernel module utilities"
+
+[[steps]]
+id = "coreutils"
+stage = "base-system"
+order_hint = 500
+sources = ["coreutils"]
+depends_on = ["acl", "attr", "gmp", "libcap", "openssl"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Coreutils 9.10"
+
+[[steps]]
+id = "diffutils"
+stage = "base-system"
+order_hint = 510
+sources = ["diffutils"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Diffutils"
+
+[[steps]]
+id = "gawk"
+stage = "base-system"
+order_hint = 520
+sources = ["gawk"]
+depends_on = ["readline", "mpfr", "gmp"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Gawk"
+
+[[steps]]
+id = "findutils"
+stage = "base-system"
+order_hint = 530
+sources = ["findutils"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Findutils"
+
+[[steps]]
+id = "gzip"
+stage = "base-system"
+order_hint = 540
+sources = ["gzip"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final Gzip"
+
+[[steps]]
+id = "iproute2"
+stage = "base-system"
+order_hint = 550
+sources = ["iproute2"]
+depends_on = ["elfutils", "libcap", "bison", "flex"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final iproute2 network configuration utilities"
+
+[[steps]]
+id = "kbd"
+stage = "base-system"
+order_hint = 560
+sources = ["kbd"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final keyboard and console font utilities"
+
+[[steps]]
+id = "make"
+stage = "base-system"
+order_hint = 570
+sources = ["make"]
+depends_on = ["gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Make"
+
+[[steps]]
+id = "patch"
+stage = "base-system"
+order_hint = 580
+sources = ["patch"]
+depends_on = ["attr", "gcc"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Patch"
+
+[[steps]]
+id = "tar"
+stage = "base-system"
+order_hint = 590
+sources = ["tar"]
+depends_on = ["acl", "attr", "xz", "zstd", "bzip2", "gzip"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Tar"
+
+[[steps]]
+id = "texinfo"
+stage = "base-system"
+order_hint = 600
+sources = ["texinfo"]
+depends_on = ["perl", "ncurses"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final GNU Texinfo"
+
+[[steps]]
+id = "markupsafe"
+stage = "base-system"
+order_hint = 610
+sources = ["markupsafe"]
+depends_on = ["setuptools"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Install MarkupSafe for Jinja2 / systemd build"
+
+[[steps]]
+id = "jinja2"
+stage = "base-system"
+order_hint = 620
+sources = ["jinja2"]
+depends_on = ["markupsafe", "flit-core"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Install Jinja2 template engine required to build systemd"
+
+[[steps]]
+id = "systemd"
+stage = "base-system"
+order_hint = 630
+sources = ["systemd"]
+depends_on = [
+    "meson",
+    "ninja",
+    "jinja2",
+    "gperf",
+    "libcap",
+    "libxcrypt",
+    "kmod",
+    "acl",
+    "xz",
+    "zstd",
+    "lz4",
+    "openssl",
+    "elfutils",
+    "expat",
+    "bash",
+    "coreutils",
+]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final systemd 259.1 init and service manager"
+
+[[steps]]
+id = "dbus"
+stage = "base-system"
+order_hint = 640
+sources = ["dbus"]
+depends_on = ["systemd", "expat", "meson"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final D-Bus message bus with systemd integration"
+
+[[steps]]
+id = "util-linux"
+stage = "base-system"
+order_hint = 650
+sources = ["util-linux"]
+depends_on = ["systemd", "ncurses", "readline", "libxcrypt", "zlib", "file", "shadow"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final util-linux (agetty, mount, fsck, blkid, etc.)"
+
+[[steps]]
+id = "e2fsprogs"
+stage = "base-system"
+order_hint = 660
+sources = ["e2fsprogs"]
+depends_on = ["util-linux"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final ext2/3/4 filesystem utilities"
+
+[[steps]]
+id = "procps-ng"
+stage = "base-system"
+order_hint = 670
+sources = ["procps-ng"]
+depends_on = ["systemd", "ncurses"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build final procps-ng process monitoring utilities"
+
+[[steps]]
+id = "grub-efi"
+stage = "base-system"
+order_hint = 680
+sources = ["grub"]
+depends_on = ["gettext", "bison", "flex", "python", "xz"]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Build GRUB 2.14 for x86_64-efi UEFI booting"
+
+# ==============================================================================
+# Stage 4: kernel-boot (Kernel compilation, rootfs config, UEFI disk image)
+# ==============================================================================
+
+[[steps]]
+id = "linux-kernel"
+stage = "kernel-boot"
+order_hint = 10
+sources = ["linux"]
+depends_on = [
+    "gcc",
+    "binutils",
+    "bc",
+    "bison",
+    "flex",
+    "openssl",
+    "elfutils",
+    "kmod",
+    "perl",
+    "make",
+]
+target = "boot-image"
+recipe_status = "planned"
+description = "Compile Linux 6.18.10 LTS bzImage with VirtIO, GPT, ext4, and EFI stub support"
+
+[[steps]]
+id = "rootfs-config"
+stage = "kernel-boot"
+order_hint = 20
+sources = []
+depends_on = [
+    "systemd",
+    "shadow",
+    "util-linux",
+    "bash",
+    "coreutils",
+    "iana-etc",
+    "tzdata",
+    "dbus",
+    "iproute2",
+    "kbd",
+    "procps-ng",
+    "psmisc",
+    "sed",
+    "grep",
+    "gawk",
+    "findutils",
+    "diffutils",
+    "tar",
+    "patch",
+    "autoconf",
+    "automake",
+    "libtool",
+    "texinfo",
+    "e2fsprogs",
+]
+target = "final-rootfs"
+recipe_status = "planned"
+description = "Configure /etc/os-release, fstab, systemd targets, serial/tty consoles, and unprivileged test user"
+
+[[steps]]
+id = "uefi-disk-image"
+stage = "kernel-boot"
+order_hint = 30
+sources = []
+depends_on = ["linux-kernel", "grub-efi", "rootfs-config", "e2fsprogs"]
+target = "boot-image"
+recipe_status = "planned"
+description = "Assemble rootless GPT disk image (FAT32 ESP with BOOTX64.EFI + ext4 rootfs) for QEMU/OVMF"

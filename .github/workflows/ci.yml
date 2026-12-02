@@ -1,0 +1,51 @@
+name: Furrbyte M1 Engineering Validation CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  validate-tooling-and-manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install pytest
+        run: python -m pip install --no-cache-dir pytest
+
+      - name: Run unit and integration tests
+        run: python -m pytest -v
+
+      - name: Validate M1 source manifest and build DAG
+        env:
+          PYTHONPATH: build/engine
+        run: python -m furrbyte_build manifest-check --print-order
+
+      - name: Syntax check all shell scripts and enforce LF line endings
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess, sys
+
+          scripts = sorted(Path(".").rglob("*.sh"))
+          if not scripts:
+              print("No .sh scripts found")
+              sys.exit(1)
+
+          for path in scripts:
+              data = path.read_bytes()
+              if b"\r" in data:
+                  print(f"CRLF detected in {path}", file=sys.stderr)
+                  sys.exit(1)
+              subprocess.run(["bash", "-n", str(path)], check=True)
+              print(f"OK: {path}")
+          PY

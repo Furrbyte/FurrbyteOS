@@ -1,0 +1,38 @@
+# Enforce LF line endings across all text and source files so Windows checkouts
+# never introduce CRLF into Linux shell scripts, manifests, or Python tooling.
+* text=auto eol=lf
+
+*.sh text eol=lf
+*.py text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.cfg text eol=lf
+*.conf text eol=lf
+*.service text eol=lf
+*.target text eol=lf
+*.mount text eol=lf
+Makefile text eol=lf
+Dockerfile text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+
+# Binary assets and build artifacts (never text-converted)
+*.png binary
+*.svg binary
+*.ico binary
+*.jpg binary
+*.webp binary
+*.xz binary
+*.gz binary
+*.bz2 binary
+*.zst binary
+*.tar binary
+*.fur binary
+*.img binary
+*.iso binary
+*.qcow2 binary
+*.efi binary

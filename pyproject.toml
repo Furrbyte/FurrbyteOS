@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "furrbyte-build"
+version = "0.1.0-dev"
+description = "Furrbyte Linux M1 host validation, workspace isolation, manifest DAG, and source verification tooling"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+furrbyte-build = "furrbyte_build.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["build/engine"]
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+pythonpath = ["build/engine"]
+addopts = "-ra"

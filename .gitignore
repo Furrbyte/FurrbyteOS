@@ -1,0 +1,53 @@
+# External/local build workspaces and generated artifacts must never enter Git
+workspace/
+out/
+artifacts/
+reports/
+*.log
+
+# Downloaded upstream source archives, patches, and disk images
+*.tar
+*.tar.*
+*.tgz
+*.tbz2
+*.txz
+*.tzst
+*.img
+*.iso
+*.qcow2
+*.raw
+*.fur
+*.sig
+*.sign
+
+# Python caches and environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+.eggs/
+build/engine/*.egg-info/
+.venv/
+venv/
+
+# Private cryptographic keys, signing credentials, and local keyrings
+# Public verification keys belong strictly under bootstrap/manifests/keyrings/*.asc
+*.key
+*.pem
+*.sec
+*.priv
+*.p12
+*.pfx
+*.gpg
+*.kbx
+!bootstrap/manifests/keyrings/*.asc
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

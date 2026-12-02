@@ -1,0 +1,31 @@
+# Architecture Decision Records (ADRs)
+
+All significant architectural and security decisions in Furrbyte Linux are documented as numbered ADRs in this directory.
+
+## Index
+
+| ID | Title | Status | Summary |
+| --- | --- | --- | --- |
+| [ADR-0001](ADR-0001-monorepo-and-lfs-bootstrap.md) | Monorepo Layout and LFS-Aligned Source Bootstrap | Accepted | Single `Furrbyte/FurrbyteOS` monorepo; LFS 13.0-systemd clean-room source bootstrap |
+| [ADR-0002](ADR-0002-glibc-systemd-uefi-baseline.md) | Core Runtime Baseline (`glibc`, `systemd`, `GRUB UEFI`) | Accepted | `x86_64`, GCC 15.2.0, Binutils 2.46.0, glibc 2.43, Linux 6.18.10 LTS, systemd 259.1, GRUB 2.14 |
+| [ADR-0003](ADR-0003-workspace-isolation-and-build-safety.md) | Workspace Isolation and Host Build Safety | Accepted | External `FURRBYTE_WORKSPACE`, no host root execution, rootless image assembly, Linux build host |
+| [ADR-0004](ADR-0004-source-supply-chain-verification.md) | Source Supply-Chain Verification Policy | Accepted | Reject MD5; require HTTPS, pinned SHA-256, and isolated `GNUPGHOME` GPG signature checks |
+| [ADR-0005](ADR-0005-wsl2-debian-podman-build-host.md) | WSL2 Debian + Rootless Podman Build Host on NVMe `E:` | Accepted | `WSL2 (Debian)` on `E:\FurrbyteLinux\wsl`, native ext4 workspace, rootless Podman |
+| [ADR-0006](ADR-0006-unsigned-source-verification-policy.md) | Unsigned Source Verification and Provenance Policy | Accepted | Per-entry `provenance_*` & `gpg_fingerprint` pinning; approved alternative checks for unsigned upstreams |
+
+---
+
+## ADR Template
+
+```markdown
+# ADR-XXXX: <Short Decision Title>
+
+- **Status:** Proposed | Accepted | Superseded by ADR-YYYY
+- **Date:** YYYY-MM-DD
+- **Milestone:** M1 | M2 | ...
+
+## Context
+## Decision
+## Consequences
+## Security & Reproducibility Impact
+```
