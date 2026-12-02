@@ -1,0 +1,107 @@
+# Furrbyte Linux M2 — Pinned Rust 1.93.1 Toolchain & Build Dependencies Manifest
+# Kept separate from M1 baseline sources (bootstrap/manifests/sources.lock).
+# Includes verified stage0 bootstrap compiler (1.92.0, compiled offline) + curl 8.18.0 + cmake 4.2.3.
+
+schema_version = 1
+
+[[sources]]
+id = "curl"
+name = "curl"
+version = "8.18.0"
+filename = "curl-8.18.0.tar.xz"
+urls = ["https://curl.se/download/curl-8.18.0.tar.xz"]
+license = "curl"
+verification_status = "pinned"
+sha256 = "40df79166e74aa20149365e11ee4c798a46ad57c34e4f68fd13100e2c9a91946"
+signature_type = "gpg-detached"
+signature_url = "https://curl.se/download/curl-8.18.0.tar.xz.asc"
+provenance_method = "gpg-detached"
+provenance_reference = "https://curl.se/download/curl-8.18.0.tar.xz.asc"
+gpg_fingerprint = "27EDEAF22F3ABCEB50DB9A125CC908FDB71E12C2"
+provenance_verified_at = "2026-12-02"
+notes = "Signed by Daniel Stenberg (BLFS 13.0 curl release)"
+
+[[sources]]
+id = "cmake"
+name = "cmake"
+version = "4.2.3"
+filename = "cmake-4.2.3.tar.gz"
+urls = ["https://cmake.org/files/v4.2/cmake-4.2.3.tar.gz"]
+license = "BSD-3-Clause"
+verification_status = "pinned"
+sha256 = "7efaccde8c5a6b2968bad6ce0fe60e19b6e10701a12fce948c2bf79bac8a11e9"
+signature_type = "none"
+signature_url = ""
+provenance_method = "upstream-cross-verified"
+provenance_reference = "https://cmake.org/files/v4.2/cmake-4.2.3-SHA-256.txt"
+gpg_fingerprint = ""
+provenance_verified_at = "2026-12-02"
+notes = "Exact SHA-256 verified against GPG-signed cmake-4.2.3-SHA-256.txt (.asc GOODSIG Brad King C6C265324BBEBDC350B513D02D2CEF1034921684)"
+
+[[sources]]
+id = "rustc-src"
+name = "rustc"
+version = "1.93.1"
+filename = "rustc-1.93.1-src.tar.xz"
+urls = ["https://static.rust-lang.org/dist/rustc-1.93.1-src.tar.xz"]
+license = "MIT OR Apache-2.0"
+verification_status = "pinned"
+sha256 = "848c9171212c998c069e6979a205a1a44fa3235a463696d62e24701c83596ce0"
+signature_type = "gpg-detached"
+signature_url = "https://static.rust-lang.org/dist/rustc-1.93.1-src.tar.xz.asc"
+provenance_method = "gpg-detached"
+provenance_reference = "https://static.rust-lang.org/dist/rustc-1.93.1-src.tar.xz.asc"
+gpg_fingerprint = "108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE"
+provenance_verified_at = "2026-12-02"
+notes = "Official Rust 1.93.1 source tarball with vendored crates; signed by Rust Language Tag and Release Signing Key"
+
+[[sources]]
+id = "rust-stage0-rustc"
+name = "rust-stage0-rustc"
+version = "1.92.0"
+filename = "rustc-1.92.0-x86_64-unknown-linux-gnu.tar.xz"
+urls = ["https://static.rust-lang.org/dist/2025-12-11/rustc-1.92.0-x86_64-unknown-linux-gnu.tar.xz"]
+license = "MIT OR Apache-2.0"
+verification_status = "pinned"
+sha256 = "78b2dd9c6b1fcd2621fa81c611cf5e2d6950690775038b585c64f364422886e0"
+signature_type = "gpg-detached"
+signature_url = "https://static.rust-lang.org/dist/2025-12-11/rustc-1.92.0-x86_64-unknown-linux-gnu.tar.xz.asc"
+provenance_method = "gpg-detached"
+provenance_reference = "https://static.rust-lang.org/dist/2025-12-11/rustc-1.92.0-x86_64-unknown-linux-gnu.tar.xz.asc"
+gpg_fingerprint = "108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE"
+provenance_verified_at = "2026-12-02"
+notes = "Pinned prebuilt stage0 compiler binary required by rustc 1.93.1 src/stage0; explicitly part of M2/M3 build trust chain"
+
+[[sources]]
+id = "rust-stage0-std"
+name = "rust-stage0-std"
+version = "1.92.0"
+filename = "rust-std-1.92.0-x86_64-unknown-linux-gnu.tar.xz"
+urls = ["https://static.rust-lang.org/dist/2025-12-11/rust-std-1.92.0-x86_64-unknown-linux-gnu.tar.xz"]
+license = "MIT OR Apache-2.0"
+verification_status = "pinned"
+sha256 = "5f106805ed86ebf8df287039e53a45cf974391ef4d088c2760776b05b8e48b5d"
+signature_type = "gpg-detached"
+signature_url = "https://static.rust-lang.org/dist/2025-12-11/rust-std-1.92.0-x86_64-unknown-linux-gnu.tar.xz.asc"
+provenance_method = "gpg-detached"
+provenance_reference = "https://static.rust-lang.org/dist/2025-12-11/rust-std-1.92.0-x86_64-unknown-linux-gnu.tar.xz.asc"
+gpg_fingerprint = "108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE"
+provenance_verified_at = "2026-12-02"
+notes = "Pinned prebuilt stage0 rust-std required by rustc 1.93.1 src/stage0"
+
+[[sources]]
+id = "rust-stage0-cargo"
+name = "rust-stage0-cargo"
+version = "1.92.0"
+filename = "cargo-1.92.0-x86_64-unknown-linux-gnu.tar.xz"
+urls = ["https://static.rust-lang.org/dist/2025-12-11/cargo-1.92.0-x86_64-unknown-linux-gnu.tar.xz"]
+license = "MIT OR Apache-2.0"
+verification_status = "pinned"
+sha256 = "e5e12be2c7126a7036c8adf573078a28b92611f5767cc9bd0a6f7c83081df103"
+signature_type = "gpg-detached"
+signature_url = "https://static.rust-lang.org/dist/2025-12-11/cargo-1.92.0-x86_64-unknown-linux-gnu.tar.xz.asc"
+provenance_method = "gpg-detached"
+provenance_reference = "https://static.rust-lang.org/dist/2025-12-11/cargo-1.92.0-x86_64-unknown-linux-gnu.tar.xz.asc"
+gpg_fingerprint = "108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE"
+provenance_verified_at = "2026-12-02"
+notes = "Pinned prebuilt stage0 cargo required by rustc 1.93.1 src/stage0"
