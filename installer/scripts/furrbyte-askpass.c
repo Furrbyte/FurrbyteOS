@@ -17,6 +17,7 @@ enum { MAX_CONSOLES = 2, MAX_PASS_LEN = 511 };
 
 struct console_fd {
     int fd;
+    int is_vt;
     int has_termios;
     struct termios orig;
 };
@@ -41,6 +42,7 @@ static void broadcast(struct console_fd *cons, int count, const char *s, size_t 
 
 int main(int argc, char **argv) {
     const char *dev = (argc > 1 && argv[1][0] != '\0') ? argv[1] : "encrypted root";
+    const char *attempt = (argc > 2 && argv[2][0] != '\0') ? argv[2] : "1";
     const char *paths[MAX_CONSOLES] = {"/dev/tty0", "/dev/ttyS0"};
     struct console_fd cons[MAX_CONSOLES];
     int count = 0;
@@ -53,6 +55,7 @@ int main(int argc, char **argv) {
             (void)fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
         }
         cons[count].fd = fd;
+        cons[count].is_vt = (i == 0);
         cons[count].has_termios = (tcgetattr(fd, &cons[count].orig) == 0);
         if (cons[count].has_termios) {
             struct termios raw = cons[count].orig;
@@ -72,6 +75,7 @@ int main(int argc, char **argv) {
             fd = STDIN_FILENO;
         }
         cons[0].fd = fd;
+        cons[0].is_vt = 0;
         cons[0].has_termios = (tcgetattr(fd, &cons[0].orig) == 0);
         if (cons[0].has_termios) {
             struct termios raw = cons[0].orig;
@@ -84,11 +88,33 @@ int main(int argc, char **argv) {
         count = 1;
     }
 
-    char prompt[256];
-    int plen = snprintf(prompt, sizeof(prompt), "Furrbyte LUKS2 passphrase (%s): ", dev);
-    if (plen > 0) {
-        size_t out_len = (size_t)plen < sizeof(prompt) ? (size_t)plen : sizeof(prompt) - 1;
-        broadcast(cons, count, prompt, out_len);
+    char vt_banner[768];
+    int vlen = snprintf(
+        vt_banner,
+        sizeof(vt_banner),
+        "%s"
+        "\r\n"
+        "\033[1;36m============================================================\033[0m\r\n"
+        "\033[1;37m  Furrbyte Linux — Encrypted Disk Unlock (LUKS2)\033[0m\r\n"
+        "\033[1;36m============================================================\033[0m\r\n"
+        "\r\n"
+        "  Enter your disk encryption password and press Enter.\r\n"
+        "  (Typed characters appear as '*' ; Backspace deletes)\r\n"
+        "\r\n"
+        "\033[1;33mFurrbyte LUKS2 passphrase (%s):\033[0m ",
+        (strcmp(attempt, "1") == 0) ? "\033[2J\033[H" : "\r\n",
+        dev
+    );
+    char serial_prompt[256];
+    int slen = snprintf(serial_prompt, sizeof(serial_prompt), "Furrbyte LUKS2 passphrase (%s): ", dev);
+    for (int i = 0; i < count; i++) {
+        if (cons[i].is_vt && vlen > 0) {
+            size_t out_len = (size_t)vlen < sizeof(vt_banner) ? (size_t)vlen : sizeof(vt_banner) - 1;
+            write_all(cons[i].fd, vt_banner, out_len);
+        } else if (slen > 0) {
+            size_t out_len = (size_t)slen < sizeof(serial_prompt) ? (size_t)slen : sizeof(serial_prompt) - 1;
+            write_all(cons[i].fd, serial_prompt, out_len);
+        }
     }
 
     struct pollfd pfds[MAX_CONSOLES];

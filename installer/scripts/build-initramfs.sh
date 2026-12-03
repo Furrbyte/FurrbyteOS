@@ -197,11 +197,19 @@ elif [ -n "$LUKS_UUID" ]; then
     log_msg "[furrbyte-initramfs] ERROR: LUKS2 UUID=${LUKS_UUID} not found! Dropping to shell."
     exec /bin/sh
   fi
+  # Silence kernel printk chatter (e.g. USB webcam/Bluetooth enumeration) so it
+  # cannot overwrite the LUKS2 disk unlock prompt on physical consoles.
+  echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
+  sleep 1
   UNLOCKED=0
   for attempt in 1 2 3 4 5; do
     if [ -x /usr/libexec/furrbyte-askpass ]; then
-      PASS="$(/usr/libexec/furrbyte-askpass "$ENC_DEV" || true)"
+      PASS="$(/usr/libexec/furrbyte-askpass "$ENC_DEV" "$attempt" || true)"
     else
+      printf '\n============================================================\n'
+      printf '  Furrbyte Linux — Encrypted Disk Unlock (LUKS2)\n'
+      printf '============================================================\n'
+      printf '  Enter your disk encryption password and press Enter.\n\n'
       printf 'Furrbyte LUKS2 passphrase (%s): ' "$ENC_DEV"
       IFS= read -r PASS || PASS=""
       echo ""
@@ -210,13 +218,16 @@ elif [ -n "$LUKS_UUID" ]; then
       UNLOCKED=1
       break
     else
+      printf '\033[1;31m  [!] Incorrect disk password — please try again (attempt %s/5).\033[0m\n' "$attempt" > /dev/tty0 2>/dev/null || true
       log_msg "LUKS2_UNLOCK_FAILED (attempt $attempt)"
     fi
   done
+  echo "4 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
   if [ "$UNLOCKED" != "1" ]; then
     log_msg "[furrbyte-initramfs] ERROR: Too many failed LUKS2 attempts. Dropping to rescue shell."
     exec /bin/sh
   fi
+  printf '\033[1;32m  [OK] Disk unlocked! Booting Furrbyte Linux...\033[0m\n\n' > /dev/tty0 2>/dev/null || true
   log_msg "LUKS2_UNLOCK_OK=1"
   mount -t btrfs -o "${ROOT_FLAGS},rw" /dev/mapper/furrbyte_root /newroot
   mkdir -p /newroot/home /newroot/var/log /newroot/.snapshots

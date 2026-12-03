@@ -1533,7 +1533,7 @@ pub fn execute_install(
         let pkgs = discover_fur_packages(&req.packages_dir)?;
         emit_progress(45, &format!("Installing {} signed .fur packages...", pkgs.len()));
         run_cmd("furpkg", &["init", "--root", target_mnt.to_str().unwrap()], None)?;
-        let priv_prefixes = ["dbus-", "shadow-", "util-linux-", "polkit-", "linux-pam-", "sudo-"];
+        let priv_prefixes = ["dbus-", "shadow-", "util-linux-", "polkit-", "linux-pam-", "sudo-", "fuse3-"];
         let mut normal_pkgs: Vec<&PathBuf> = Vec::new();
         let mut priv_pkgs: Vec<&PathBuf> = Vec::new();
         for p in &pkgs {
@@ -1544,20 +1544,8 @@ pub fn execute_install(
                 normal_pkgs.push(p);
             }
         }
-        if !normal_pkgs.is_empty() {
-            let mut install_args: Vec<String> = vec![
-                "install".to_string(),
-                "--root".to_string(),
-                target_mnt.to_str().unwrap().to_string(),
-                "--pubkey".to_string(),
-                req.pubkey_path.to_str().unwrap().to_string(),
-            ];
-            for p in &normal_pkgs {
-                install_args.push(p.to_str().unwrap().to_string());
-            }
-            let arg_refs: Vec<&str> = install_args.iter().map(|s| s.as_str()).collect();
-            run_cmd("furpkg", &arg_refs, None)?;
-        }
+        // Install allowlisted privileged base packages first so normal packages depending on them
+        // (e.g. ostree/flatpak -> fuse3, installer/pkg-gui -> polkit) satisfy all dependencies cleanly.
         if !priv_pkgs.is_empty() {
             let mut install_args: Vec<String> = vec![
                 "install".to_string(),
@@ -1568,6 +1556,20 @@ pub fn execute_install(
                 "--allow-privileged-bits".to_string(),
             ];
             for p in &priv_pkgs {
+                install_args.push(p.to_str().unwrap().to_string());
+            }
+            let arg_refs: Vec<&str> = install_args.iter().map(|s| s.as_str()).collect();
+            run_cmd("furpkg", &arg_refs, None)?;
+        }
+        if !normal_pkgs.is_empty() {
+            let mut install_args: Vec<String> = vec![
+                "install".to_string(),
+                "--root".to_string(),
+                target_mnt.to_str().unwrap().to_string(),
+                "--pubkey".to_string(),
+                req.pubkey_path.to_str().unwrap().to_string(),
+            ];
+            for p in &normal_pkgs {
                 install_args.push(p.to_str().unwrap().to_string());
             }
             let arg_refs: Vec<&str> = install_args.iter().map(|s| s.as_str()).collect();
@@ -1657,7 +1659,7 @@ pub fn execute_install(
                         "--name",
                         "dev",
                         "--url",
-                        "http://2.27.106.95:8080",
+                        "https://repo.furrbyte.org",
                         "--trusted-root",
                         target_tuf_root.to_str().unwrap(),
                     ],

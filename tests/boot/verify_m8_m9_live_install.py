@@ -300,7 +300,7 @@ def main() -> int:
             # Live networking + remote VPS TUF repo check + live repo-install from installed encrypted system!
             rc_net, out_net = sess2.run_cmd(
                 "for i in $(seq 1 20); do ip -4 addr show | grep -q '10\\.0\\.2\\.' && break; sleep 1; done; "
-                "furpkg repo-add --root / --allow-live-root --name vps-dev --url http://2.27.106.95:8080 --trusted-root /etc/furpkg/dev-repo-root.json && "
+                "furpkg repo-add --root / --allow-live-root --name vps-dev --url https://repo.furrbyte.org --trusted-root /etc/furpkg/dev-repo-root.json && "
                 "furpkg repo-sync --root / --allow-live-root --name vps-dev && "
                 "furpkg remove --root / --allow-live-root bc && "
                 "furpkg repo-install --root / --allow-live-root --name vps-dev --pubkey /etc/furpkg/dev-pkg.pub bc && "
@@ -308,8 +308,8 @@ def main() -> int:
             )
             record(
                 "m8-installed-net-and-vps-tuf",
-                rc_net == 0 and "packages=343" in out_net and "INSTALLED_NET_TUF_OK=1" in out_net,
-                "Installed OS synced 343-package live VPS TUF repo and verified TUF repo-install of bc",
+                rc_net == 0 and "packages=369" in out_net and "INSTALLED_NET_TUF_OK=1" in out_net,
+                "Installed OS synced 369-package live HTTPS TUF repo (https://repo.furrbyte.org) and verified TUF repo-install of bc",
             )
 
             # Reboot persistence test: reboot -> re-unlock LUKS2 -> login -> poweroff

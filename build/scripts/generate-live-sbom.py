@@ -28,7 +28,7 @@ def main():
     ]
     pubkey = workspace / 'keys/dev-pkg.pub'
     xorriso = workspace / 'artifacts/m9/xorriso-root/bin/xorriso'
-    allowed_privileged = {'shadow', 'util-linux', 'dbus', 'polkit', 'linux-pam', 'sudo'}
+    allowed_privileged = {'shadow', 'util-linux', 'dbus', 'polkit', 'linux-pam', 'sudo', 'fuse3'}
     with tempfile.TemporaryDirectory(dir=workspace / 'tmp', prefix='m10-sbom-') as name:
         payload = Path(name) / 'packages'
         subprocess.run([xorriso, '-osirrox', 'on', '-indev', iso, '-extract', '/packages', payload], check=True)

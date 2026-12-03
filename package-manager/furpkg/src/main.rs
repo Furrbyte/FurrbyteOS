@@ -434,6 +434,9 @@ fn execute_system_upgrade(
 
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
+    if std::env::args().any(|a| a == "--json") {
+        libfur::progress::set_progress_enabled(false);
+    }
     let now = resolve_now(cli.now_utc.as_deref())?;
     match cli.command {
         Commands::Pack {

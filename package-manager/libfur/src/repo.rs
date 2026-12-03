@@ -15,7 +15,9 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use crate::progress;
+use std::process::{Command, Stdio};
+use std::time::Instant;
 
 pub const TUF_SPEC_VERSION: &str = "1.0.31";
 pub const PRIVILEGED_PACKAGE_ALLOWLIST: &[&str] = &[
@@ -25,8 +27,9 @@ pub const PRIVILEGED_PACKAGE_ALLOWLIST: &[&str] = &[
     "polkit",
     "linux-pam",
     "sudo",
+    "fuse3",
 ];
-const MAX_HTTP_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
+const MAX_HTTP_DOWNLOAD_BYTES: usize = 1024 * 1024 * 1024;
 const MAX_ROOT_ROTATIONS: u64 = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
@@ -846,6 +849,7 @@ pub fn repo_client_sync(
     let prev_snap_ver = read_optional_version::<SnapshotMetadata>(&rdir.join("snapshot.json"));
     let prev_targets_ver = read_optional_version::<TargetsMetadata>(&rdir.join("targets.json"));
 
+    crate::progress::emit_inplace(&format!("Syncing repository '{}' ({})...", cfg.name, cfg.url));
     let (root_doc, ts_doc, snap_doc, targets_doc, index_doc, raw_bundle) = verify_tuf_remote(
         &cfg.url,
         &trusted_root_bytes,
@@ -861,6 +865,13 @@ pub fn repo_client_sync(
     atomic_write_bytes(&rdir.join("snapshot.json"), &raw_bundle.snapshot)?;
     atomic_write_bytes(&rdir.join("targets.json"), &raw_bundle.targets)?;
     atomic_write_bytes(&rdir.join("index.json"), &raw_bundle.index)?;
+
+    crate::progress::finish_line(&format!(
+        "Hit: {} (TUF v{}, {} packages)",
+        cfg.url,
+        targets_doc.signed.version,
+        index_doc.packages.len()
+    ));
 
     Ok(RepoSyncReport {
         repo_name: cfg.name,
@@ -1025,8 +1036,23 @@ fn download_verified_targets(
     cache_dir: &Path,
 ) -> FurResult<Vec<(String, PathBuf)>> {
     fs::create_dir_all(cache_dir)?;
-    let mut downloaded = Vec::with_capacity(selected.len());
-    for entry in selected.values() {
+    let total_pkgs = selected.len();
+    let total_bytes: u64 = selected
+        .values()
+        .filter_map(|e| targets_doc.signed.targets.get(&e.filename))
+        .map(|t| t.length)
+        .sum();
+    if total_pkgs > 0 {
+        progress::emit_line(&format!(
+            "Fetching {} package(s) ({})...",
+            total_pkgs,
+            progress::format_bytes(total_bytes)
+        ));
+    }
+
+    let mut downloaded = Vec::with_capacity(total_pkgs);
+    for (idx, entry) in selected.values().enumerate() {
+        let num = idx + 1;
         let tdesc = targets_doc.signed.targets.get(&entry.filename).ok_or_else(|| {
             FurError::RepoError(format!(
                 "package '{}' missing from verified targets.json",
@@ -1035,15 +1061,26 @@ fn download_verified_targets(
         })?;
         let expected_sha = tdesc.hashes.get("sha256").map(|s| s.as_str()).unwrap_or("");
         let cached = cache_dir.join(&entry.filename);
+        let size_str = progress::format_bytes(tdesc.length);
         if cached.is_file() {
             if let Ok((sha, len)) = sha256_file(&cached) {
                 if len == tdesc.length && sha == expected_sha {
+                    progress::emit_line(&format!(
+                        "Hit:{num}/{total_pkgs} {} {}-{} [{size_str}, cached]",
+                        entry.name, entry.version, entry.release
+                    ));
                     downloaded.push((entry.name.clone(), cached));
                     continue;
                 }
             }
         }
-        let raw = fetch_remote_required(&cfg.url, &format!("targets/{}", entry.filename))?;
+        let label = format!("Get:{num}/{total_pkgs} {} {}-{}", entry.name, entry.version, entry.release);
+        let raw = fetch_remote_required_with_progress(
+            &cfg.url,
+            &format!("targets/{}", entry.filename),
+            Some(tdesc.length),
+            Some(&label),
+        )?;
         let actual_len = raw.len() as u64;
         let actual_sha = sha256_bytes(&raw);
         if actual_len != tdesc.length || actual_sha != expected_sha {
@@ -1053,6 +1090,7 @@ fn download_verified_targets(
             )));
         }
         atomic_write_bytes(&cached, &raw)?;
+        progress::finish_line(&format!("{label} [{size_str}] OK"));
         downloaded.push((entry.name.clone(), cached));
     }
     Ok(downloaded)
@@ -1175,6 +1213,16 @@ fn sync_esp_kernel_if_present(krel: &str, hooks: &mut Vec<String>) {
             Ok(()) => hooks.push(format!("esp-kernel-sync:{}", dst.display())),
             Err(e) => hooks.push(format!("esp-kernel-sync:{}:warn({e})", dst.display())),
         }
+        let initrd_src = PathBuf::from(format!("/boot/initramfs-{krel}.img"));
+        if initrd_src.is_file() {
+            let initrd_dst = dir.join(format!("initramfs-{krel}.img"));
+            match fs::copy(&initrd_src, &initrd_dst)
+                .and_then(|_| File::open(&initrd_dst).and_then(|f| f.sync_all()))
+            {
+                Ok(()) => hooks.push(format!("esp-initramfs-sync:{}", initrd_dst.display())),
+                Err(e) => hooks.push(format!("esp-initramfs-sync:{}:warn({e})", initrd_dst.display())),
+            }
+        }
     }
 }
 
@@ -1201,10 +1249,17 @@ pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> Vec
     {
         return Vec::new();
     }
+    crate::progress::emit_inplace("Running system triggers (ldconfig, depmod, caches)...");
     let mut hooks = Vec::new();
     run_hook_cmd("ldconfig", &["/usr/sbin/ldconfig", "/sbin/ldconfig"], &[], &mut hooks);
 
-    if ops.iter().any(|o| o.package_name == "furrbyte-linux-kernel") {
+    let touched_kernel_modules = ops.iter().any(|o| {
+        matches!(
+            o.package_name.as_str(),
+            "furrbyte-linux-kernel" | "nvidia-open" | "nvidia"
+        )
+    });
+    if touched_kernel_modules {
         if let Some(krel) = discover_newest_kernel_release(Path::new("/boot")) {
             let label = format!("depmod:{krel}");
             run_hook_cmd(
@@ -1213,8 +1268,27 @@ pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> Vec
                 &["-a", &krel],
                 &mut hooks,
             );
-            sync_esp_kernel_if_present(&krel, &mut hooks);
+            if ops.iter().any(|o| o.package_name == "furrbyte-linux-kernel") {
+                sync_esp_kernel_if_present(&krel, &mut hooks);
+            }
         }
+    }
+
+    if ops.iter().any(|o| o.package_name == "flatpak")
+        && Path::new("/usr/share/furrbyte/flathub.flatpakrepo").is_file()
+    {
+        run_hook_cmd(
+            "flathub-remote-setup",
+            &["/usr/bin/flatpak"],
+            &[
+                "remote-add",
+                "--system",
+                "--if-not-exists",
+                "flathub",
+                "/usr/share/furrbyte/flathub.flatpakrepo",
+            ],
+            &mut hooks,
+        );
     }
 
     run_hook_cmd("systemd-hwdb", &["/usr/bin/systemd-hwdb"], &["update"], &mut hooks);
@@ -1242,6 +1316,18 @@ pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> Vec
             &mut hooks,
         );
     }
+    // Migrate legacy IP mirror URL to official HTTPS domain automatically on live systems
+    let dev_repo_toml = Path::new("/var/lib/furpkg/repos/dev/repo.toml");
+    if let Ok(content) = fs::read_to_string(dev_repo_toml) {
+        if content.contains("http://2.27.106.95:8080") {
+            let migrated = content.replace("http://2.27.106.95:8080", "https://repo.furrbyte.org");
+            if atomic_write_bytes(dev_repo_toml, migrated.as_bytes()).is_ok() {
+                hooks.push("repo-url-migrated:https://repo.furrbyte.org".to_string());
+            }
+        }
+    }
+
+    crate::progress::finish_line(&format!("Triggers complete ({}).", hooks.join(", ")));
     hooks
 }
 
@@ -1647,14 +1733,38 @@ fn read_optional_version<T: for<'de> Deserialize<'de> + HasVersion>(path: &Path)
 }
 
 fn fetch_remote_required(base_url: &str, rel_path: &str) -> FurResult<Vec<u8>> {
-    fetch_remote_optional(base_url, rel_path)?.ok_or_else(|| {
+    fetch_remote_optional_with_progress(base_url, rel_path, None, None)?.ok_or_else(|| {
         FurError::RepoError(format!(
             "required repository file not found: {base_url}/{rel_path}"
         ))
     })
 }
 
+fn fetch_remote_required_with_progress(
+    base_url: &str,
+    rel_path: &str,
+    expected_bytes: Option<u64>,
+    label: Option<&str>,
+) -> FurResult<Vec<u8>> {
+    fetch_remote_optional_with_progress(base_url, rel_path, expected_bytes, label)?.ok_or_else(
+        || {
+            FurError::RepoError(format!(
+                "required repository file not found: {base_url}/{rel_path}"
+            ))
+        },
+    )
+}
+
 fn fetch_remote_optional(base_url: &str, rel_path: &str) -> FurResult<Option<Vec<u8>>> {
+    fetch_remote_optional_with_progress(base_url, rel_path, None, None)
+}
+
+fn fetch_remote_optional_with_progress(
+    base_url: &str,
+    rel_path: &str,
+    expected_bytes: Option<u64>,
+    label: Option<&str>,
+) -> FurResult<Option<Vec<u8>>> {
     if let Some(dir_str) = base_url.strip_prefix("file://") {
         let p = Path::new(dir_str).join(rel_path);
         if !p.exists() {
@@ -1663,14 +1773,131 @@ fn fetch_remote_optional(base_url: &str, rel_path: &str) -> FurResult<Option<Vec
         return Ok(Some(fs::read(p)?));
     }
     if let Some(rest) = base_url.strip_prefix("http://") {
-        return http_get_optional(rest, rel_path);
+        return http_get_optional_with_progress(rest, rel_path, expected_bytes, label);
+    }
+    if base_url.starts_with("https://") {
+        return https_get_optional_with_progress(base_url, rel_path, expected_bytes, label);
     }
     Err(FurError::RepoError(format!(
-        "unsupported repository URL scheme '{base_url}' (supported in M4: file://, http://)"
+        "unsupported repository URL scheme '{base_url}' (supported: file://, http://, https://)"
     )))
 }
 
-fn http_get_optional(host_and_prefix: &str, rel_path: &str) -> FurResult<Option<Vec<u8>>> {
+fn https_get_optional_with_progress(
+    base_url: &str,
+    rel_path: &str,
+    expected_bytes: Option<u64>,
+    label: Option<&str>,
+) -> FurResult<Option<Vec<u8>>> {
+    let full_url = format!("{}/{}", base_url.trim_end_matches('/'), rel_path.trim_start_matches('/'));
+    let curl_bin = ["/usr/bin/curl", "/bin/curl", "curl"]
+        .into_iter()
+        .find(|p| *p == "curl" || Path::new(p).is_file())
+        .unwrap_or("curl");
+
+    let hdr_path = std::env::temp_dir().join(format!(
+        "furpkg-curl-hdr-{}-{}.tmp",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let mut child = Command::new(curl_bin)
+        .args([
+            "-sS",
+            "-L",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--connect-timeout",
+            "20",
+            "--dump-header",
+        ])
+        .arg(&hdr_path)
+        .arg(&full_url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| FurError::RepoError(format!("failed to invoke curl for '{full_url}': {e}")))?;
+
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| FurError::RepoError("failed to capture curl stdout".to_string()))?;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 65536];
+    let started = Instant::now();
+    let mut last_draw = Instant::now();
+    let show_bar = label.is_some() && progress::progress_enabled() && progress::is_tty();
+
+    loop {
+        let n = stdout.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if raw.len() + n > MAX_HTTP_DOWNLOAD_BYTES {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&hdr_path);
+            return Err(FurError::RepoError(format!(
+                "HTTPS response for '{full_url}' exceeded size limit"
+            )));
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if show_bar && last_draw.elapsed().as_millis() >= 75 {
+            let got = raw.len() as u64;
+            let elapsed = started.elapsed().as_secs_f64().max(0.001);
+            let rate = (got as f64 / elapsed) as u64;
+            let lbl = label.unwrap_or("");
+            if let Some(tot) = expected_bytes.filter(|t| *t > 0) {
+                let pct = ((got.saturating_mul(100)) / tot).min(100) as u8;
+                let bar = progress::render_bar(pct, 20);
+                progress::emit_inplace(&format!(
+                    "{lbl} {bar} {pct:>3}%  {}/{}  {}/s",
+                    progress::format_bytes(got),
+                    progress::format_bytes(tot),
+                    progress::format_bytes(rate)
+                ));
+            } else {
+                progress::emit_inplace(&format!(
+                    "{lbl} {} ({}/s)",
+                    progress::format_bytes(got),
+                    progress::format_bytes(rate)
+                ));
+            }
+            last_draw = Instant::now();
+        }
+    }
+
+    let output = child.wait_with_output()?;
+    let hdr_text = fs::read_to_string(&hdr_path).unwrap_or_default();
+    let _ = fs::remove_file(&hdr_path);
+
+    let status_code: u16 = hdr_text
+        .lines()
+        .filter(|l| l.starts_with("HTTP/"))
+        .last()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+
+    if status_code == 404 {
+        return Ok(None);
+    }
+    if !output.status.success() || status_code != 200 {
+        let stderr_msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(FurError::RepoError(format!(
+            "HTTPS fetch failed for '{full_url}' (status={status_code}, exit={}, err={stderr_msg})",
+            output.status
+        )));
+    }
+    Ok(Some(raw))
+}
+
+fn http_get_optional_with_progress(
+    host_and_prefix: &str,
+    rel_path: &str,
+    expected_bytes: Option<u64>,
+    label: Option<&str>,
+) -> FurResult<Option<Vec<u8>>> {
     let (host_port, base_path) = match host_and_prefix.split_once('/') {
         Some((hp, bp)) => (hp, format!("/{}", bp.trim_matches('/'))),
         None => (host_and_prefix, String::new()),
@@ -1697,6 +1924,12 @@ fn http_get_optional(host_and_prefix: &str, rel_path: &str) -> FurResult<Option<
 
     let mut raw = Vec::new();
     let mut buf = [0u8; 65536];
+    let mut hdr_end_opt: Option<usize> = None;
+    let mut total_expected = expected_bytes;
+    let started = Instant::now();
+    let mut last_draw = Instant::now();
+    let show_bar = label.is_some() && progress::progress_enabled() && progress::is_tty();
+
     loop {
         let n = stream.read(&mut buf)?;
         if n == 0 {
@@ -1708,9 +1941,53 @@ fn http_get_optional(host_and_prefix: &str, rel_path: &str) -> FurResult<Option<
             )));
         }
         raw.extend_from_slice(&buf[..n]);
+
+        if hdr_end_opt.is_none() {
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                hdr_end_opt = Some(pos);
+                if total_expected.is_none() {
+                    let hdr_preview = String::from_utf8_lossy(&raw[..pos]);
+                    for line in hdr_preview.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                if let Ok(cl) = v.trim().parse::<u64>() {
+                                    total_expected = Some(cl);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if show_bar && last_draw.elapsed().as_millis() >= 75 {
+            if let Some(hend) = hdr_end_opt {
+                let got = raw.len().saturating_sub(hend + 4) as u64;
+                let elapsed = started.elapsed().as_secs_f64().max(0.001);
+                let rate = (got as f64 / elapsed) as u64;
+                let lbl = label.unwrap_or("");
+                if let Some(tot) = total_expected.filter(|t| *t > 0) {
+                    let pct = ((got.saturating_mul(100)) / tot).min(100) as u8;
+                    let bar = progress::render_bar(pct, 20);
+                    progress::emit_inplace(&format!(
+                        "{lbl} {bar} {pct:>3}%  {}/{}  {}/s",
+                        progress::format_bytes(got),
+                        progress::format_bytes(tot),
+                        progress::format_bytes(rate)
+                    ));
+                } else {
+                    progress::emit_inplace(&format!(
+                        "{lbl} {} ({}/s)",
+                        progress::format_bytes(got),
+                        progress::format_bytes(rate)
+                    ));
+                }
+                last_draw = Instant::now();
+            }
+        }
     }
 
-    let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+    let Some(hdr_end) = hdr_end_opt.or_else(|| raw.windows(4).position(|w| w == b"\r\n\r\n")) else {
         return Err(FurError::RepoError(format!(
             "malformed HTTP response from {addr} for {req_path}"
         )));

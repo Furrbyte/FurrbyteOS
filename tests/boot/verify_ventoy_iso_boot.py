@@ -4,7 +4,7 @@
 2. Pack the full .iso file inside a partition of a virtual USB disk (no CD-ROM attached).
 3. Boot QEMU over emulated USB xHCI storage directly via vmlinuz + initramfs.img (furrbyte.live=1).
 4. Verify initramfs loads exfat.ko & ntfs3.ko, locates the FURRBYTE_LIVE ISO inside the USB
-   partition, mounts it over loop -> SquashFS+OverlayFS, preserves /run/furrbyte-live (340 .fur)
+   partition, mounts it over loop -> SquashFS+OverlayFS, preserves /run/furrbyte-live (360 .fur)
    and /run/furrbyte-usb across switch_root, reaches Live Plasma 6 Wayland autologin, and shuts
    down cleanly.
 """
@@ -182,13 +182,13 @@ def main() -> int:
             rc_fs, out_fs = sess.run_cmd(
                 "grep -qw exfat /proc/filesystems && grep -qw ntfs3 /proc/filesystems && "
                 "mountpoint -q /run/furrbyte-live && mountpoint -q /run/furrbyte-usb && "
-                "test \"$(ls -1 /run/furrbyte-live/packages/*.fur | wc -l)\" = 340 && "
+                "test \"$(ls -1 /run/furrbyte-live/packages/*.fur | wc -l)\" = 360 && "
                 "echo VENTOY_RUNTIME_MOUNTS_OK=1"
             )
             record(
                 "ventoy-fs-modules-and-persistent-mounts",
                 rc_fs == 0 and "VENTOY_RUNTIME_MOUNTS_OK=1" in out_fs,
-                "Verified exfat + ntfs3 loaded in initramfs, /run/furrbyte-usb active, and 340 .fur packages on /run/furrbyte-live",
+                "Verified exfat + ntfs3 loaded in initramfs, /run/furrbyte-usb active, and 360 .fur packages on /run/furrbyte-live",
             )
 
             rc_auto = wait_for_live_autologin_session(sess)

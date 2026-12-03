@@ -292,11 +292,32 @@ fn apply_install_or_upgrade(
 
     // 3. Execute each planned package in its own journaled two-phase transaction
     let live = is_live_root(root);
-    let mut summaries = Vec::with_capacity(plan.len());
-    for step in plan {
+    let total_steps = plan.len();
+    let mut summaries = Vec::with_capacity(total_steps);
+    if total_steps > 0 {
+        crate::progress::emit_line(&format!(
+            "Unpacking & installing {} package(s)...",
+            total_steps
+        ));
+    }
+    for (step_idx, step) in plan.into_iter().enumerate() {
         let archive_path = &archives[step.index];
         let pkg = &verified_pkgs[step.index];
         let action = if step.is_upgrade { "upgrade" } else { "install" };
+        let verb = if step.is_upgrade { "Upgrading" } else { "Installing" };
+        let num = step_idx + 1;
+        let pct = (((step_idx * 100) / total_steps.max(1)).min(99)) as u8;
+        let bar = crate::progress::render_bar(pct, 20);
+        let ver_desc = if let Some(ref old_v) = step.old_version {
+            format!("{old_v} -> {}-{}", pkg.info.version, pkg.info.release)
+        } else {
+            format!("{}-{}", pkg.info.version, pkg.info.release)
+        };
+        crate::progress::emit_inplace(&format!(
+            "[{num:>2}/{total_steps}] {bar} {pct:>3}% {verb} {} {ver_desc} ({} files)...",
+            pkg.info.name,
+            pkg.files.len()
+        ));
         let summary = execute_single_install_or_upgrade(
             root,
             &mut conn,
@@ -308,6 +329,13 @@ fn apply_install_or_upgrade(
             limits,
             live,
         )?;
+        let done_pct = (((num * 100) / total_steps.max(1)).min(100)) as u8;
+        let done_bar = crate::progress::render_bar(done_pct, 20);
+        crate::progress::finish_line(&format!(
+            "[{num:>2}/{total_steps}] {done_bar} {done_pct:>3}% {verb} {} {ver_desc} ({} files) OK",
+            pkg.info.name,
+            pkg.files.len()
+        ));
         summaries.push(summary);
     }
 
