@@ -1,6 +1,6 @@
 # Installer Subsystem (`installer/`)
 
-**Status:** Whole-disk CLI, graphical Qt/QML 4-step EN/RU wizard, and Dual-Boot alongside Windows (`--mode alongside` / `--mode use-partition`) LUKS2+Btrfs installations are verified end-to-end in QEMU (`7/7` Rust unit tests, `43/43` E2E checks).
+**Status:** Whole-disk CLI, graphical Qt/QML 4-step EN/RU wizard, Ventoy/USB ISO-file initramfs boot, and Dual-Boot alongside Windows (`--mode alongside` / `--mode use-partition`) LUKS2+Btrfs installations are verified end-to-end in QEMU (`7/7` Rust unit tests, `48/48` E2E checks).
 
 ## Architecture & Installation Modes
 
@@ -15,7 +15,7 @@ The [Rust backend](src/) (`libfurinstall` / `furrbyte-installer`) enforces fail-
 Additional capabilities added for Developer Beta 1:
 - **Disk & layout inspection:** `furrbyte-installer list-disks` and `furrbyte-installer inspect-disk --device <dev>` emit read-only JSON listing models, serials, GPT partitions, Windows markers (`NTFS`/MSR/WinRE), detected ESP, and unallocated free regions.
 - **Secure secret passing & post-install finalization:** `--passwords-json-stdin` passes `luks_passphrase`, `user_password`, and `root_password` over stdin (`PROGRESS <pct> <msg>` reported on stderr), configures timezone/locale/groups (`wheel`, `audio`, `video`, `input`) and `systemd` units (`NetworkManager`, `bluetooth`, AppArmor, firewall, SDDM, PipeWire), and runs `ldconfig`, `depmod -a`, `glib-compile-schemas`, and `gtk-update-icon-cache` inside the installed root.
-- **Dual-console masked LUKS2 unlock:** [`furrbyte-askpass.c`](scripts/furrbyte-askpass.c) bundled into [`build-initramfs.sh`](scripts/build-initramfs.sh) prompts with `*` echo masking on both `/dev/tty0` and `/dev/ttyS0` simultaneously, while initramfs `log_msg` mirrors boot status cleanly to `/dev/ttyS0` when enabled in `/proc/consoles`.
+- **Ventoy & USB ISO-File Live Boot Initramfs:** [`build-initramfs.sh`](scripts/build-initramfs.sh) bundles `exfat.ko`, `ntfs3.ko`, and `insmod`, first checks `blkid -c /dev/null -L FURRBYTE_LIVE` (CD-ROM/DD USB) and falls back to scanning attached storage partitions (`exfat`/`vfat`/`ntfs3`/`ext2-4`/`btrfs`) for a `FURRBYTE_LIVE` `.iso` file via `losetup`, keeping the backing USB partition mounted read-only at `/run/furrbyte-usb` across `switch_root`.
 
 ## Qt6/QML Frontend (`ui/`)
 
@@ -24,6 +24,7 @@ The [Qt frontend](ui/) (`furrbyte-installer-ui 0.2.0-5`) provides a 4-step guide
 ## Verification
 
 - Offline Rust unit suite: `7 passed; 0 failed` (`cargo test --lib --bins --offline`).
+- [`verify_ventoy_iso_boot.py`](../tests/boot/verify_ventoy_iso_boot.py) (**5/5 PASS**): boots the kernel and `initramfs` over emulated USB xHCI storage containing the raw `.iso` inside a GPT partition (no CD-ROM attached), verifies `exfat` + `ntfs3` module loading, `/run/furrbyte-usb` + `/run/furrbyte-live` (`326` packages) persistence, and Live Plasma 6 Wayland autologin.
 - [`verify_m8_m9_live_install.py`](../tests/boot/verify_m8_m9_live_install.py) (**16/16 PASS**): whole-disk CLI install, `list-disks` & Desktop shortcut, dual-console wrong-passphrase rejection, Btrfs subvols, bare-metal drivers/`linux-firmware`/Mesa/Wi-Fi/BlueZ/`efibootmgr`/Firefox `161.0.1`, live VPS 326-package TUF sync, and reboot persistence.
 - [`verify_m10_gui_polkit.py`](../tests/boot/verify_m10_gui_polkit.py) (**18/18 PASS**): Live ISO SDDM autologin directly into Plasma 6 Wayland, passwordless Live Software Center & GUI 4-step installer (`Ctrl+I` flow), detached encrypted boot enforcing SDDM password greeter & KDE Polkit admin password dialog (zero Live bypass files), Software Center panel pin, and live/installed Firefox `161.0.1` Wayland launches.
 - [`verify_beta1_dualboot.py`](../tests/boot/verify_beta1_dualboot.py) (**9/9 PASS**): simulated Windows 11 GPT disk (`100 MiB` ESP + MSR + `4 GiB` `C:` + `25 GiB` mid-disk free gap + `512 MiB` WinRE at disk end), `--mode alongside` installation, NVRAM `Furrbyte Linux` boot, GRUB `Windows Boot Manager` check, and bit-for-bit preservation of Windows EFI and partition hashes.

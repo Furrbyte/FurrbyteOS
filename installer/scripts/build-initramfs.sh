@@ -12,7 +12,7 @@ OUT_IMG="${2:?Usage: build-initramfs.sh <furrbyte-rootfs> <output-initramfs.img>
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-mkdir -p "$TMP"/{bin,sbin,usr/bin,usr/sbin,usr/lib,lib64,dev,proc,sys,run,etc,newroot,mnt/live,mnt/squash,mnt/overlay}
+mkdir -p "$TMP"/{bin,sbin,usr/bin,usr/sbin,usr/lib,usr/lib/modules,lib64,dev,proc,sys,run,etc,newroot,mnt/live,mnt/usb,mnt/squash,mnt/overlay}
 ln -sfn usr/lib "$TMP/lib"
 ln -sfn ../lib/ld-linux-x86-64.so.2 "$TMP/lib64/ld-linux-x86-64.so.2"
 
@@ -60,9 +60,23 @@ for b in \
   usr/bin/bash usr/bin/sh usr/bin/mount usr/bin/umount usr/bin/mkdir usr/bin/sleep \
   usr/bin/cat usr/bin/grep usr/bin/sed usr/bin/ls usr/bin/echo usr/bin/chmod \
   usr/bin/btrfs usr/sbin/blkid usr/sbin/switch_root usr/sbin/cryptsetup \
-  usr/sbin/dmsetup usr/sbin/losetup usr/sbin/modprobe usr/libexec/furrbyte-askpass; do
+  usr/sbin/dmsetup usr/sbin/losetup usr/sbin/modprobe usr/sbin/insmod usr/libexec/furrbyte-askpass; do
   copy_bin "$b"
 done
+
+KREL="$(ls -1 "$ROOTFS/usr/lib/modules" 2>/dev/null | sort -V | tail -n 1 || true)"
+if [ -n "$KREL" ]; then
+  for mod in kernel/fs/exfat/exfat.ko.zst kernel/fs/ntfs3/ntfs3.ko.zst; do
+    mod_src="$ROOTFS/usr/lib/modules/$KREL/$mod"
+    if [ -f "$mod_src" ]; then
+      base="$(basename "$mod" .zst)"
+      "$ROOTFS/usr/lib/ld-linux-x86-64.so.2" --inhibit-cache --library-path "$ROOTFS/usr/lib" \
+        "$ROOTFS/usr/bin/zstd" -dq -c "$mod_src" > "$TMP/usr/lib/modules/$base"
+    else
+      echo "WARN: missing optional initramfs module $mod_src" >&2
+    fi
+  done
+fi
 
 ln -sfn /usr/bin/bash "$TMP/bin/sh"
 ln -sfn /usr/bin/bash "$TMP/bin/bash"
@@ -105,17 +119,61 @@ log_msg "[furrbyte-initramfs] Booting Furrbyte Linux (live=${LIVE_MODE}, luks=${
 
 if [ "$LIVE_MODE" = "1" ]; then
   log_msg "[furrbyte-initramfs] Waiting for FURRBYTE_LIVE media..."
-  LIVE_DEV=""
+  [ -f /lib/modules/exfat.ko ] && insmod /lib/modules/exfat.ko 2>/dev/null || true
+  [ -f /lib/modules/ntfs3.ko ] && insmod /lib/modules/ntfs3.ko 2>/dev/null || true
+  LIVE_MOUNTED=0
+  USB_MOUNTED=0
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    LIVE_DEV="$(blkid -L FURRBYTE_LIVE 2>/dev/null || true)"
-    [ -n "$LIVE_DEV" ] && break
+    LIVE_DEV="$(blkid -c /dev/null -L FURRBYTE_LIVE 2>/dev/null || true)"
+    if [ -n "$LIVE_DEV" ] && mount -o ro "$LIVE_DEV" /mnt/live 2>/dev/null; then
+      log_msg "[furrbyte-initramfs] Mounted Live media directly from $LIVE_DEV"
+      LIVE_MOUNTED=1
+      break
+    fi
+    for part in $(blkid -c /dev/null -o device 2>/dev/null || true); do
+      case "$part" in
+        /dev/loop*|/dev/dm-*|/dev/ram*) continue ;;
+      esac
+      fstype="$(blkid -c /dev/null -o value -s TYPE "$part" 2>/dev/null || true)"
+      case "$fstype" in
+        exfat|vfat|ext4|ext3|ext2|btrfs)
+          mount -t "$fstype" -o ro "$part" /mnt/usb 2>/dev/null || continue
+          ;;
+        ntfs|ntfs3)
+          mount -t ntfs3 -o ro "$part" /mnt/usb 2>/dev/null || continue
+          ;;
+        *)
+          continue
+          ;;
+      esac
+      FOUND_ISO=""
+      for cand in /mnt/usb/furrbyte*.iso /mnt/usb/*furrbyte*.iso /mnt/usb/*/*furrbyte*.iso /mnt/usb/*.iso /mnt/usb/*/*.iso; do
+        [ -f "$cand" ] || continue
+        lbl="$(blkid -c /dev/null -o value -s LABEL "$cand" 2>/dev/null || true)"
+        if [ "$lbl" = "FURRBYTE_LIVE" ]; then
+          FOUND_ISO="$cand"
+          break
+        fi
+      done
+      if [ -n "$FOUND_ISO" ]; then
+        LOOP_DEV="$(losetup -r -f --show "$FOUND_ISO" 2>/dev/null || true)"
+        if [ -n "$LOOP_DEV" ] && mount -t iso9660 -o ro "$LOOP_DEV" /mnt/live 2>/dev/null; then
+          log_msg "[furrbyte-initramfs] Mounted Live ISO file $FOUND_ISO from $part via $LOOP_DEV"
+          USB_MOUNTED=1
+          LIVE_MOUNTED=1
+          break
+        fi
+        [ -n "$LOOP_DEV" ] && losetup -d "$LOOP_DEV" 2>/dev/null || true
+      fi
+      umount /mnt/usb 2>/dev/null || true
+    done
+    [ "$LIVE_MOUNTED" = "1" ] && break
     sleep 1
   done
-  if [ -z "$LIVE_DEV" ]; then
+  if [ "$LIVE_MOUNTED" != "1" ]; then
     log_msg "[furrbyte-initramfs] ERROR: FURRBYTE_LIVE media not found! Dropping to emergency shell."
     exec /bin/sh
   fi
-  mount -o ro "$LIVE_DEV" /mnt/live
   mount -t squashfs -o ro,loop /mnt/live/live/filesystem.squashfs /mnt/squash
   mount -t tmpfs -o mode=0755 tmpfs /mnt/overlay
   mkdir -p /mnt/overlay/upper /mnt/overlay/work
@@ -123,11 +181,15 @@ if [ "$LIVE_MODE" = "1" ]; then
   mount -t tmpfs -o mode=0755 tmpfs /run
   mkdir -p /run/furrbyte-live
   mount --move /mnt/live /run/furrbyte-live || true
+  if [ "$USB_MOUNTED" = "1" ]; then
+    mkdir -p /run/furrbyte-usb
+    mount --move /mnt/usb /run/furrbyte-usb || true
+  fi
 elif [ -n "$LUKS_UUID" ]; then
   log_msg "[furrbyte-initramfs] Waiting for LUKS2 device UUID=${LUKS_UUID}..."
   ENC_DEV=""
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    ENC_DEV="$(blkid -U "$LUKS_UUID" 2>/dev/null || true)"
+    ENC_DEV="$(blkid -c /dev/null -U "$LUKS_UUID" 2>/dev/null || true)"
     [ -n "$ENC_DEV" ] && break
     sleep 1
   done

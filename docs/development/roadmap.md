@@ -9,10 +9,10 @@
 | **M5** | **Security Core** | Kernel hardening, AppArmor, firewall, LUKS2 | Alpha baseline tested |
 | **M6** | **Networking & Privacy** | NetworkManager, DNS, `Everyday` / `Privacy` / `Isolated` profiles | Connectivity and profile enforcement tested |
 | **M7** | **Desktop** | KDE Plasma 6, Wayland, Qt 6, SDDM, PipeWire | QEMU desktop and VMware Live login tested |
-| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer (whole-disk & dual-boot alongside Windows, 4-step EN/RU wizard) | Complete — `7/7` Rust unit tests, CLI (`16/16`), GUI Live Autologin/Polkit (`18/18`), and Dual-Boot (`9/9`) verified in QEMU |
-| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Complete — Deterministic Developer Beta 1 ISO with Live SDDM autologin verified byte-reproducible (`13f5e4c2...`, 326 `.fur` archives) |
+| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer (whole-disk & dual-boot alongside Windows, 4-step EN/RU wizard, Ventoy initramfs) | Complete — `7/7` Rust unit tests, Ventoy USB (`5/5`), CLI (`16/16`), GUI Live Autologin/Polkit (`18/18`), and Dual-Boot (`9/9`) verified in QEMU |
+| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Complete — Deterministic Developer Beta 1 ISO with Live SDDM autologin & Ventoy USB ISO-file boot verified byte-reproducible (`722038f6...`, 326 `.fur` archives) |
 | **M10** | **Alpha** | Integrated first Developer Alpha release | Complete (`RC2 Verified`, `76d8e15d...`, 309 packages, VPS TUF `v37`, SPDX-2.3) |
-| **Beta 1** | **Bare-Metal & Desktop** | Firefox `161.0.1`, `linux-firmware`, hardware Mesa/Wi-Fi/BlueZ drivers, dual-boot installer | **Verified in QEMU (`43/43 PASS`)** — Live ISO with autologin (`13f5e4c2...`, `5452 MiB`, 326 `.fur`), VPS TUF (`v47`), 4-step EN/RU wizard, dual-boot alongside Windows + Firefox Wayland tested in QEMU; physical PC verification & Secure Boot/TPM2/full CVE tracking remain open |
+| **Beta 1** | **Bare-Metal & Desktop** | Firefox `161.0.1`, `linux-firmware`, hardware Mesa/Wi-Fi/BlueZ drivers, dual-boot installer | **Verified in QEMU (`48/48 PASS`)** — Live ISO with autologin & Ventoy USB ISO boot (`722038f6...`, `5452 MiB`, 326 `.fur`), VPS TUF (`v47`), 4-step EN/RU wizard, dual-boot alongside Windows + Firefox Wayland tested in QEMU; physical PC verification & Secure Boot/TPM2/full CVE tracking remain open |
 
 ---
 

@@ -209,9 +209,10 @@ def main() -> int:
     grub_cfg.write_text(
         "set default=0\n"
         "set timeout=3\n"
-        "serial --unit=0 --speed=115200\n"
-        "terminal_input serial console\n"
-        "terminal_output serial console\n\n"
+        "if serial --unit=0 --speed=115200; then\n"
+        "    terminal_input serial console\n"
+        "    terminal_output serial console\n"
+        "fi\n\n"
         'menuentry "Furrbyte Linux Live (UEFI)" {\n'
         "    search --no-floppy --label --set=root FURRBYTE_LIVE\n"
         '    echo "GRUB: Booting Furrbyte Linux Live ISO..."\n'
@@ -250,7 +251,7 @@ def main() -> int:
             chroot "$ROOT" /usr/bin/env SOURCE_DATE_EPOCH='{epoch}' TZ=UTC /usr/bin/grub-mkstandalone \
               -O x86_64-efi \
               -o /tmp/BOOTX64.EFI \
-              --modules="part_gpt ext2 btrfs fat iso9660 search search_label search_fs_uuid linux normal serial terminal terminfo configfile echo all_video efi_gop" \
+              --modules="part_gpt part_msdos ext2 btrfs fat iso9660 search search_label search_fs_uuid linux normal serial terminal terminfo configfile echo all_video efi_gop" \
               "boot/grub/grub.cfg=/tmp/live-grub.cfg"
             cp "$ROOT/tmp/BOOTX64.EFI" '{efi_boot_bin}'
             touch -d '@{epoch}' '{efi_boot_bin}'
@@ -291,6 +292,7 @@ def main() -> int:
             "mkisofs",
             "-iso-level",
             "3",
+            "-r",
             "-full-iso9660-filenames",
             "-volid",
             "FURRBYTE_LIVE",
