@@ -89,3 +89,9 @@ Developer Beta 1 QEMU verification (**60/60 PASS**) and local ISO/USB release pa
 
 - On 2026-12-03, the HTTPS development repository advanced from TUF v61 (369 packages) to v62 (377 packages). The new native packages are `jq`, `tmux`, `pciutils`, `usbutils`, `libevent`, and `libusb`. The two signed tool groups install their members through the existing dependency resolver. See the [package catalog](../../packages/README.md).
 - Both groups installed into a disposable Furrbyte root over TUF. The test launched `jq`, `tmux`, `htop`, `lspci`, and `lsusb`. After publication, a separate HTTPS client synchronized v62 and all eight new artifact hashes matched the signed index.
+
+## Everyday Desktop Workflows
+
+- TUF v63 publishes 385 signed archive entries for 383 distinct package names. It adds Ark, KCalc, Filelight and KCharSelect, plus their optional desktop group and libzip. It also updates libarchive to 3.8.11 and the Software Center to 0.1.0-5. A HTTPS client verified the catalog and the eight new archive hashes after publication.
+- Installed the desktop group and updated the Software Center in a disposable Furrbyte root. All five applications started. Ark created and extracted a ZIP with identical file contents. A Qt smoke test opened the Repository tab and verified that it displayed Ark and one entry per package name. Interactive store installation remains on the release checklist.
+- Booted the Developer Beta 1 ISO in QEMU, installed LibreOffice from Flathub as `furuser`, and exported a text document to PDF in the sandbox. The QEMU serial log is `$WS/logs/m7/qemu-beta1-libreoffice.log`. Flathub advertised stable x86-64 refs for Okular, VLC and Gwenview. The [everyday software guide](daily-use.md) records remaining desktop checks.

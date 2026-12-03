@@ -21,6 +21,34 @@ GROUPS = (
     ("furrbyte-hardware-tools", "Optional PCI and USB inspection utilities", ["pciutils", "usbutils"]),
 )
 
+DESKTOP_PACKAGES = (
+    ("libarchive", "3.8.11", "Archive reading and writing library and command-line tools", "BSD-2-Clause",
+     ["acl", "attr", "bzip2", "furrbyte-seed-core", "libxml2", "openssl", "xz", "zlib"], True),
+    ("libzip", "1.12.1", "ZIP archive library and utilities", "BSD-3-Clause",
+     ["bzip2", "furrbyte-seed-core", "openssl", "xz", "zlib"], True),
+    ("ark", "26.08.3", "Graphical archive manager with Dolphin integration", "GPL-2.0-or-later",
+     ["breeze-icons", "kbookmarks", "kcolorscheme", "kcompletion", "kconfig", "kconfigwidgets", "kcoreaddons",
+      "kcrash", "kdbusaddons", "kfilemetadata", "kguiaddons", "ki18n", "kiconthemes", "kio", "kitemviews",
+      "kjobwidgets", "kparts", "kpty", "kservice", "kwidgetsaddons", "kwindowsystem", "kxmlgui",
+      "libarchive >= 3.8.11", "libx11", "libzip", "mesa", "qtbase", "solid"], True),
+    ("filelight", "26.08.3", "Graphical disk usage explorer", "GPL-2.0-only",
+     ["kcolorscheme", "kcompletion", "kconfig", "kcoreaddons", "kcrash", "ki18n", "kio", "kirigami",
+      "kjobwidgets", "kservice", "kwidgetsaddons", "mesa", "qqc2-desktop-style", "qtbase", "qtdeclarative"], False),
+    ("kcalc", "26.08.3", "Scientific calculator", "GPL-2.0-or-later",
+     ["furrbyte-seed-core", "kcolorscheme", "kconfig", "kconfigwidgets", "kcoreaddons", "kcrash", "kguiaddons",
+      "ki18n", "kiconthemes", "knotifications", "kwidgetsaddons", "kxmlgui", "mesa", "qtbase"], False),
+    ("kcharselect", "26.08.3", "Unicode character selector", "GPL-2.0-or-later",
+     ["kbookmarks", "kconfig", "kconfigwidgets", "kcoreaddons", "kcrash", "ki18n", "kiconthemes",
+      "kwidgetsaddons", "kxmlgui", "qtbase"], False),
+    ("furrbyte-pkg-gui", "0.1.0", "Browse, install, and update native Furrbyte packages", "Upstream",
+     ["furrbyte-furpkg", "kirigami", "polkit", "qtbase", "qtdeclarative"], False),
+)
+
+DESKTOP_GROUPS = (
+    ("furrbyte-desktop-tools", "Archive manager, calculator, character picker and disk usage explorer",
+     ["ark", "filelight", "kcalc", "kcharselect"]),
+)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -29,25 +57,28 @@ def main() -> None:
     parser.add_argument("--furpkg", required=True, type=Path)
     parser.add_argument("--sign-key", required=True, type=Path)
     parser.add_argument("--pubkey", required=True, type=Path)
+    parser.add_argument("--desktop", action="store_true", help="Package the desktop applications and software center")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
 
-    for name, _, dependencies in GROUPS:
+    packages, groups = (DESKTOP_PACKAGES, DESKTOP_GROUPS) if args.desktop else (PACKAGES, GROUPS)
+    for name, _, dependencies in groups:
         group = args.stages / name / "usr/share/furrbyte/package-groups"
         group.mkdir(parents=True, exist_ok=True)
         (group / f"{name}.txt").write_text("\n".join(dependencies) + "\n", encoding="utf-8")
 
     for name, version, desc, license_id, dependencies, library in (
-        *PACKAGES, *((name, "1.0", desc, "MIT", deps, False) for name, desc, deps in GROUPS),
+        *packages, *((name, "1.0", desc, "MIT", deps, False) for name, desc, deps in groups),
     ):
         stage = args.stages / name
         if not stage.is_dir():
             raise FileNotFoundError(stage)
+        release = 5 if name == "furrbyte-pkg-gui" else 1
         fields = {
             "schema_version": 1,
             "name": name,
             "version": version,
-            "release": 1,
+            "release": release,
             "architecture": "x86_64",
             "build_epoch": 1700000000,
             "description": desc,
@@ -59,7 +90,7 @@ def main() -> None:
         metadata.write_text(
             "".join(f"{key} = {json.dumps(value)}\n" for key, value in fields.items()), encoding="utf-8"
         )
-        archive = args.output / f"{name}-{version}-1-x86_64.fur"
+        archive = args.output / f"{name}-{version}-{release}-x86_64.fur"
         subprocess.run(
             [args.furpkg, "pack", "--staging", stage, "--metadata", metadata,
              "--output", archive, "--sign-key", args.sign_key], check=True

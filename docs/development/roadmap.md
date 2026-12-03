@@ -13,6 +13,7 @@
 | **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Complete — Deterministic Developer Beta 1 ISO with Live SDDM autologin & Ventoy USB ISO-file boot verified byte-reproducible (`49ff84c2...`, `360` `.fur` archives) |
 | **M10** | **Alpha** | Integrated first Developer Alpha release | Complete (`RC2 Verified`, `76d8e15d...`, 309 packages, VPS TUF `v37`, SPDX-2.3) |
 | **Beta 1** | **Bare-Metal, App Store & Drivers** | Firefox `161.0.1-2`, KDE Discover + Flatpak/Flathub + Portals, NVIDIA 580 open/proprietary + AmneziaWG repo packages, full laptop/PC pack, `sudo 1.9.17p1-1`, HTTPS `furpkg` live progress bars, dual-boot installer | **Verified in QEMU (`52/52 PASS`) + real ASUS TUF NVMe dual-boot** — Live ISO (`49ff84c2...`, `5562 MiB`, `360` `.fur`), HTTPS TUF mirror `https://repo.furrbyte.org` `v56` (`369` pkgs), `furrbyte.org`/`docs.furrbyte.org`/`downloads.furrbyte.org` HTTPS live, kernel `6.18.66-4`, `furpkg 0.1.0-8`, `furrbyte-installer-ui 0.2.0-11`; broader hardware testing & Secure Boot/TPM2/full CVE tracking remain open |
+| **Desktop readiness** | **Everyday workflows** | Find and update apps through both stores. Work with documents, PDFs, media, photos, and archives. Repeat after reboot. | Native desktop group and searchable repository catalog implemented. See the [everyday workflow checks](daily-use.md#desktop-release-checks). |
 
 ---
 

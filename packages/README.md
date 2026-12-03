@@ -6,10 +6,11 @@
 | --- | --- | --- |
 | Base system | Kernel, boot tools, systemd, storage, networking, package manager | Developer Beta 1 ISO |
 | Desktop | KDE Plasma, SDDM, PipeWire and desktop applications | Developer Beta 1 ISO |
+| Everyday desktop tools | Ark, KCalc, KCharSelect and Filelight | `sudo furpkg install furrbyte-desktop-tools` |
 | Terminal and development tools | `jq`, `tmux` and `htop` | `sudo furpkg install furrbyte-cli-tools` |
 | Hardware diagnostics | `lspci` from `pciutils` and `lsusb` from `usbutils` | `sudo furpkg install furrbyte-hardware-tools` |
 
-Run `sudo furpkg update` to refresh package metadata. You can install each tool by package name. The two optional groups are signed `.fur` packages with dependency lists. They use the existing TUF repository and dependency resolver.
+Run `sudo furpkg update` to refresh package metadata. You can install each tool by package name. The optional groups are signed `.fur` packages with dependency lists. They use the existing TUF repository and dependency resolver. See the [everyday software guide](../docs/development/daily-use.md) for installing office and media applications through Discover.
 
 ## Currently Implemented (`M2 Minimal Pipeline`)
 
@@ -19,6 +20,8 @@ Run `sudo furpkg update` to refresh package metadata. You can install each tool 
 ## Building optional tools
 
 Download the release archives from upstream. The [build recipe](optional/build.sh) lists their filenames and SHA-256 digests and verifies all sources before extracting them. Run `bash packages/optional/build.sh SOURCE_DIR STAGES_DIR` in the Furrbyte native builder with a fresh staging directory. [The packaging script](optional/pack.py) signs the resulting stages and package groups using local development keys.
+
+The [desktop recipe](optional/build-desktop.sh) builds the KDE tools, libarchive and libzip. Stage `package-manager/gui` in the same output directory under `furrbyte-pkg-gui`, then package the desktop batch with `pack.py --desktop`. The desktop build pins [KDE Gear](https://kde.org/info/releases-26.08.3/), [libarchive](https://github.com/libarchive/libarchive/releases/tag/v3.8.11), and [libzip](https://libzip.org/download/) releases by SHA-256.
 
 - [jq releases](https://github.com/jqlang/jq/releases)
 - [tmux releases](https://github.com/tmux/tmux/releases)

@@ -7,6 +7,8 @@
 
 ---
 
+The current native repository is at TUF v63. The [everyday software guide](docs/development/daily-use.md) covers the searchable Software Center, optional desktop tools, and how to get office and media applications.
+
 ## Fixed Architectural Decisions
 
 | Area | Decision |

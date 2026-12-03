@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSet>
 #include <QTimer>
 
 FurpkgBridge::FurpkgBridge(QObject *parent) : QObject(parent) {
@@ -43,9 +44,11 @@ QString FurpkgBridge::runCommand(const QString &program, const QStringList &args
         emit busyChanged();
         return proc.errorString();
     }
-    timer.start(timeoutMs);
-    loop.exec();
-    timer.stop();
+    if (proc.state() != QProcess::NotRunning) {
+        timer.start(timeoutMs);
+        loop.exec();
+        timer.stop();
+    }
 
     const bool finished = !timedOut && proc.state() == QProcess::NotRunning && proc.exitStatus() == QProcess::NormalExit;
     if (exitCode) {
@@ -89,6 +92,29 @@ void FurpkgBridge::refreshInstalled() {
     emit installedPackagesChanged();
 }
 
+void FurpkgBridge::refreshRepository(const QString &repoName) {
+    int rc = -1;
+    const QString output = runCommand("/usr/bin/furpkg",
+        {"repo-search", "--root", "/", "--allow-live-root", "--name", repoName, "--json"}, &rc);
+    const QJsonDocument document = QJsonDocument::fromJson(output.toUtf8());
+    m_repository.clear();
+    if (rc == 0 && document.isArray()) {
+        QSet<QString> names;
+        for (const QJsonValue &entry : document.array()) {
+            const QJsonObject item = entry.toObject();
+            const QString name = item.value("name").toString();
+            if (!name.isEmpty() && !names.contains(name)) {
+                names.insert(name);
+                m_repository.append(item.toVariantMap());
+            }
+        }
+        setStatus(tr("Loaded %1 packages from the repository").arg(m_repository.size()));
+    } else {
+        setStatus(tr("Could not read the repository catalog. Sync the repository and try again.\n%1").arg(output));
+    }
+    emit repositoryPackagesChanged();
+}
+
 QString FurpkgBridge::verifyPackage(const QString &name) {
     int rc = -1;
     const QString out = runCommand("/usr/bin/pkexec", {"/usr/libexec/furrbyte-pkg-helper", "verify-installed", name}, &rc);
@@ -99,7 +125,11 @@ QString FurpkgBridge::verifyPackage(const QString &name) {
 QString FurpkgBridge::syncRepository(const QString &repoName) {
     int rc = -1;
     const QString out = runCommand("/usr/bin/pkexec", {"/usr/libexec/furrbyte-pkg-helper", "repo-sync", repoName}, &rc);
-    setStatus(rc == 0 ? QString("Synced repo '%1': %2").arg(repoName, out) : QString("Sync failed: %1").arg(out));
+    if (rc == 0) {
+        refreshRepository(repoName);
+    } else {
+        setStatus(QString("Sync failed: %1").arg(out));
+    }
     return m_lastStatus;
 }
 
@@ -121,8 +151,8 @@ QString FurpkgBridge::upgradeSystem(const QString &repoName) {
 QString FurpkgBridge::installFromRepo(const QString &repoName, const QString &pkgName) {
     int rc = -1;
     const QString out = runCommand("/usr/bin/pkexec", {"/usr/libexec/furrbyte-pkg-helper", "repo-install", repoName, pkgName}, &rc);
-    setStatus(rc == 0 ? QString("Installed %1 from %2").arg(pkgName, repoName) : QString("Install failed: %1").arg(out));
     refreshInstalled();
+    setStatus(rc == 0 ? QString("Installed %1 from %2").arg(pkgName, repoName) : QString("Install failed: %1").arg(out));
     return m_lastStatus;
 }
 
