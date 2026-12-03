@@ -1,17 +1,21 @@
 use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
 use libfur::repo::{
-    repo_client_add, repo_client_install_or_upgrade, repo_client_search, repo_client_sync,
+    repo_client_add, repo_client_check_updates, repo_client_install_or_upgrade,
+    repo_client_list_repos, repo_client_search, repo_client_sync, repo_client_system_upgrade,
+    SystemUpgradeReport,
 };
 use libfur::{
     generate_ed25519_keypair, get_package, get_package_files, init_root, install_packages,
     list_packages, load_key_file, open_db, pack_package, recover_root, remove_packages,
-    upgrade_packages, verify_installed, verify_package, ArchiveLimits, FurInfo, TxOptions,
-    VerifyOptions,
+    upgrade_packages, verify_installed, verify_package, ArchiveLimits, FurInfo, PackageOpSummary,
+    TxOptions, VerifyOptions,
 };
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+const DEFAULT_PUBKEY_PATH: &str = "/etc/furpkg/dev-pkg.pub";
 
 #[derive(Parser)]
 #[command(name = "furpkg", version, about = "Furrbyte Linux native package manager")]
@@ -70,12 +74,14 @@ enum Commands {
         #[arg(long)]
         allow_live_root: bool,
     },
-    /// Install one or more .fur packages into an initialized root
+    /// Install packages by repository name (e.g. 'furpkg install htop btop') or local .fur archive path
     Install {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         #[arg(required = true)]
-        archives: Vec<PathBuf>,
+        targets: Vec<String>,
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long)]
         allow_unsigned: bool,
         #[arg(long)]
@@ -87,18 +93,67 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Upgrade (or install) one or more .fur packages with config preservation and rollback safety
+    /// Synchronize configured repositories and check for available package updates
+    Update {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        allow_live_root: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Upgrade all outdated system packages from the repo, named packages, or local .fur archives
     Upgrade {
         #[arg(long)]
-        root: PathBuf,
-        #[arg(required = true)]
-        archives: Vec<PathBuf>,
+        root: Option<PathBuf>,
+        archives: Vec<String>,
+        #[arg(long)]
+        repo: Option<String>,
+        /// Also install new packages available in the repository that are not installed yet
+        #[arg(long)]
+        with_new: bool,
+        /// Show planned upgrades without downloading or modifying files
+        #[arg(long)]
+        dry_run: bool,
         #[arg(long)]
         allow_unsigned: bool,
         #[arg(long)]
         pubkey: Option<PathBuf>,
         #[arg(long)]
         allow_privileged_bits: bool,
+        #[arg(long)]
+        allow_live_root: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Upgrade all installed packages AND install newly added packages from the configured repository
+    FullUpgrade {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        pubkey: Option<PathBuf>,
+        #[arg(long)]
+        allow_unsigned: bool,
+        #[arg(long)]
+        allow_privileged_bits: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_live_root: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search available packages in a synced repository (e.g. 'furpkg search htop')
+    Search {
+        query: Option<String>,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long)]
         allow_live_root: bool,
         #[arg(long)]
@@ -107,7 +162,7 @@ enum Commands {
     /// Remove one or more installed packages
     Remove {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         #[arg(required = true)]
         names: Vec<String>,
         #[arg(long)]
@@ -122,7 +177,7 @@ enum Commands {
     /// List installed packages in a target root
     List {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         #[arg(long)]
         allow_live_root: bool,
         #[arg(long)]
@@ -131,7 +186,7 @@ enum Commands {
     /// Show detailed metadata and owned files for an installed package
     Info {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         name: String,
         #[arg(long)]
         allow_live_root: bool,
@@ -141,7 +196,7 @@ enum Commands {
     /// Verify on-disk hashes, types, and symlinks of installed packages against state.db
     VerifyInstalled {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         name: Option<String>,
         #[arg(long)]
         allow_live_root: bool,
@@ -151,7 +206,7 @@ enum Commands {
     /// Recover an interrupted transaction using the write-ahead filesystem journal
     Recover {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         #[arg(long)]
         allow_live_root: bool,
         #[arg(long)]
@@ -167,7 +222,7 @@ enum Commands {
     /// Pin a TUF repository URL and initial trusted root.json in a target root
     RepoAdd {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         #[arg(long)]
         name: String,
         #[arg(long)]
@@ -180,7 +235,7 @@ enum Commands {
     /// Sync and cryptographically verify TUF metadata (root/timestamp/snapshot/targets/index)
     RepoSync {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         #[arg(long)]
         name: String,
         #[arg(long)]
@@ -191,7 +246,7 @@ enum Commands {
     /// Search verified packages in a synced repository
     RepoSearch {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         #[arg(long)]
         name: String,
         query: Option<String>,
@@ -203,7 +258,7 @@ enum Commands {
     /// Fetch, TUF-verify, and install/upgrade packages from a configured repository
     RepoInstall {
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         #[arg(long)]
         name: String,
         #[arg(required = true)]
@@ -239,6 +294,142 @@ fn load_pubkey_hex(pubkey: Option<&PathBuf>) -> Result<Option<String>, String> {
         }
         None => Ok(None),
     }
+}
+
+/// Default omitted `--root` to `/` (live OS), while preserving fail-closed semantics if `--root /` was explicitly passed.
+fn resolve_root(root: Option<PathBuf>, allow_live_root: bool) -> (PathBuf, bool, bool) {
+    match root {
+        Some(r) => (r, allow_live_root, false),
+        None => (PathBuf::from("/"), true, true),
+    }
+}
+
+fn resolve_pubkey_hex(
+    pubkey: Option<&PathBuf>,
+    allow_unsigned: bool,
+    is_default_root: bool,
+) -> Result<Option<String>, String> {
+    if pubkey.is_some() {
+        return load_pubkey_hex(pubkey);
+    }
+    if !allow_unsigned && is_default_root && Path::new(DEFAULT_PUBKEY_PATH).is_file() {
+        let kf = load_key_file(Path::new(DEFAULT_PUBKEY_PATH)).map_err(|e| e.to_string())?;
+        return Ok(Some(kf.key_hex));
+    }
+    Ok(None)
+}
+
+fn resolve_repo_name(
+    root: &Path,
+    explicit: Option<&str>,
+    allow_live_root: bool,
+) -> Result<String, String> {
+    if let Some(name) = explicit {
+        return Ok(name.to_string());
+    }
+    let repos = repo_client_list_repos(root, allow_live_root).map_err(|e| e.to_string())?;
+    if repos.iter().any(|r| r == "dev") {
+        return Ok("dev".to_string());
+    }
+    repos.into_iter().next().ok_or_else(|| {
+        format!(
+            "no repositories configured under {}/var/lib/furpkg/repos",
+            root.display()
+        )
+    })
+}
+
+fn is_local_archive_arg(arg: &str) -> bool {
+    arg.ends_with(".fur") || Path::new(arg).is_file()
+}
+
+fn print_op_summaries(res: &[PackageOpSummary], json: bool) {
+    if json {
+        println!("{}", serde_json::to_string_pretty(res).unwrap());
+        return;
+    }
+    for s in res {
+        println!(
+            "{} {} ({:?} -> {:?}, files={})",
+            s.action.to_uppercase(),
+            s.package_name,
+            s.old_version,
+            s.new_version,
+            s.files_affected
+        );
+        for n in &s.config_notices {
+            println!("  [CONFIG] {n}");
+        }
+    }
+}
+
+fn print_system_upgrade_report(rep: &SystemUpgradeReport, json: bool) {
+    if json {
+        println!("{}", serde_json::to_string_pretty(rep).unwrap());
+        return;
+    }
+    println!(
+        "SYNCED '{}' (root=v{}, timestamp=v{}, snapshot=v{}, targets=v{}, packages={})",
+        rep.sync.repo_name,
+        rep.sync.root_version,
+        rep.sync.timestamp_version,
+        rep.sync.snapshot_version,
+        rep.sync.targets_version,
+        rep.sync.package_count
+    );
+    if rep.planned_upgrades.is_empty() && rep.planned_new_installs.is_empty() {
+        println!("All installed packages are up to date.");
+        return;
+    }
+    if rep.dry_run {
+        println!(
+            "Planned upgrades ({}):",
+            rep.planned_upgrades.len()
+        );
+        for u in &rep.planned_upgrades {
+            println!("  {}  {} -> {}", u.name, u.installed_version, u.candidate_version);
+        }
+        if !rep.planned_new_installs.is_empty() {
+            println!("Planned new installs ({}):", rep.planned_new_installs.len());
+            for np in &rep.planned_new_installs {
+                println!("  {}  {}-{}", np.name, np.version, np.release);
+            }
+        }
+        println!("DRY-RUN: no packages downloaded or modified.");
+        return;
+    }
+    print_op_summaries(&rep.operations, false);
+    if !rep.post_upgrade_hooks.is_empty() {
+        println!("POST-UPGRADE HOOKS: {}", rep.post_upgrade_hooks.join(", "));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_system_upgrade(
+    root: Option<PathBuf>,
+    repo: Option<String>,
+    pubkey: Option<PathBuf>,
+    with_new: bool,
+    dry_run: bool,
+    allow_unsigned: bool,
+    allow_privileged_bits: bool,
+    allow_live_root: bool,
+    now: DateTime<Utc>,
+    json: bool,
+) -> Result<(), String> {
+    let (root_path, eff_live, is_def) = resolve_root(root, allow_live_root);
+    let repo_name = resolve_repo_name(&root_path, repo.as_deref(), eff_live)?;
+    let opts = TxOptions {
+        allow_live_root: eff_live,
+        allow_unsigned,
+        verifying_key_hex: resolve_pubkey_hex(pubkey.as_ref(), allow_unsigned, is_def)?,
+        allow_privileged_bits,
+        ..Default::default()
+    };
+    let rep = repo_client_system_upgrade(&root_path, &repo_name, &opts, now, with_new, dry_run)
+        .map_err(|e| e.to_string())?;
+    print_system_upgrade_report(&rep, json);
+    Ok(())
 }
 
 fn run() -> Result<(), String> {
@@ -347,72 +538,234 @@ fn run() -> Result<(), String> {
         }
         Commands::Install {
             root,
-            archives,
+            targets,
+            repo,
             allow_unsigned,
             pubkey,
             allow_privileged_bits,
             allow_live_root,
             json,
         } => {
+            let (root_path, eff_live, is_def) = resolve_root(root, allow_live_root);
+            let local_flags: Vec<bool> = targets.iter().map(|t| is_local_archive_arg(t)).collect();
+            let all_local = local_flags.iter().all(|&b| b);
+            let any_local = local_flags.iter().any(|&b| b);
+            if any_local && !all_local {
+                return Err(
+                    "cannot mix local .fur archive paths and repository package names in one install command"
+                        .to_string(),
+                );
+            }
             let opts = TxOptions {
-                allow_live_root,
+                allow_live_root: eff_live,
                 allow_unsigned,
-                verifying_key_hex: load_pubkey_hex(pubkey.as_ref())?,
+                verifying_key_hex: resolve_pubkey_hex(pubkey.as_ref(), allow_unsigned, is_def)?,
                 allow_privileged_bits,
                 preserve_modified: false,
                 force_remove_modified: false,
             };
-            let limits = ArchiveLimits {
-                allow_privileged_bits,
-                ..Default::default()
-            };
-            let res =
-                install_packages(&root, &archives, &opts, limits).map_err(|e| e.to_string())?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            if all_local {
+                let archive_paths: Vec<PathBuf> = targets.iter().map(PathBuf::from).collect();
+                let limits = ArchiveLimits {
+                    allow_privileged_bits,
+                    ..Default::default()
+                };
+                let res = install_packages(&root_path, &archive_paths, &opts, limits)
+                    .map_err(|e| e.to_string())?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap());
+                } else {
+                    for s in res {
+                        println!(
+                            "INSTALLED {} ({:?}, files={})",
+                            s.package_name, s.new_version, s.files_affected
+                        );
+                    }
+                }
             } else {
-                for s in res {
+                let repo_name = resolve_repo_name(&root_path, repo.as_deref(), eff_live)?;
+                let res = repo_client_install_or_upgrade(
+                    &root_path,
+                    &repo_name,
+                    &targets,
+                    &opts,
+                    now,
+                    true,
+                )
+                .map_err(|e| e.to_string())?;
+                print_op_summaries(&res, json);
+            }
+        }
+        Commands::Update {
+            root,
+            repo,
+            allow_live_root,
+            json,
+        } => {
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
+            let repo_names = match repo {
+                Some(r) => vec![r],
+                None => repo_client_list_repos(&root_path, eff_live).map_err(|e| e.to_string())?,
+            };
+            if repo_names.is_empty() {
+                return Err(format!(
+                    "no repositories configured under {}/var/lib/furpkg/repos",
+                    root_path.display()
+                ));
+            }
+            let mut reports = Vec::with_capacity(repo_names.len());
+            for rname in &repo_names {
+                let rep = repo_client_check_updates(&root_path, rname, now, eff_live)
+                    .map_err(|e| e.to_string())?;
+                reports.push(rep);
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&reports).unwrap());
+            } else {
+                for rep in &reports {
                     println!(
-                        "INSTALLED {} ({:?}, files={})",
-                        s.package_name, s.new_version, s.files_affected
+                        "SYNCED '{}' (root=v{}, timestamp=v{}, snapshot=v{}, targets=v{}, packages={})",
+                        rep.sync.repo_name,
+                        rep.sync.root_version,
+                        rep.sync.timestamp_version,
+                        rep.sync.snapshot_version,
+                        rep.sync.targets_version,
+                        rep.sync.package_count
                     );
+                    if rep.upgradable.is_empty() {
+                        println!(
+                            "All installed packages are up to date ({} uninstalled packages in repo; run 'furpkg search').",
+                            rep.new_in_repo.len()
+                        );
+                    } else {
+                        println!("Upgradable packages ({}):", rep.upgradable.len());
+                        for u in &rep.upgradable {
+                            println!(
+                                "  {}: {} -> {}",
+                                u.name, u.installed_version, u.candidate_version
+                            );
+                        }
+                        println!(
+                            "Run 'run0 furpkg upgrade' to install available updates ({} uninstalled packages also in repo).",
+                            rep.new_in_repo.len()
+                        );
+                    }
                 }
             }
         }
         Commands::Upgrade {
             root,
             archives,
+            repo,
+            with_new,
+            dry_run,
             allow_unsigned,
             pubkey,
             allow_privileged_bits,
             allow_live_root,
             json,
         } => {
-            let opts = TxOptions {
-                allow_live_root,
-                allow_unsigned,
-                verifying_key_hex: load_pubkey_hex(pubkey.as_ref())?,
-                allow_privileged_bits,
-                preserve_modified: false,
-                force_remove_modified: false,
-            };
-            let limits = ArchiveLimits {
-                allow_privileged_bits,
-                ..Default::default()
-            };
-            let res =
-                upgrade_packages(&root, &archives, &opts, limits).map_err(|e| e.to_string())?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            if archives.is_empty() {
+                execute_system_upgrade(
+                    root,
+                    repo,
+                    pubkey,
+                    with_new,
+                    dry_run,
+                    allow_unsigned,
+                    allow_privileged_bits,
+                    allow_live_root,
+                    now,
+                    json,
+                )?;
             } else {
-                for s in res {
-                    println!(
-                        "UPGRADED {} ({:?} -> {:?}, files={})",
-                        s.package_name, s.old_version, s.new_version, s.files_affected
+                let (root_path, eff_live, is_def) = resolve_root(root, allow_live_root);
+                let local_flags: Vec<bool> =
+                    archives.iter().map(|t| is_local_archive_arg(t)).collect();
+                let all_local = local_flags.iter().all(|&b| b);
+                let any_local = local_flags.iter().any(|&b| b);
+                if any_local && !all_local {
+                    return Err(
+                        "cannot mix local .fur archive paths and repository package names in one upgrade command"
+                            .to_string(),
                     );
-                    for n in s.config_notices {
-                        println!("  [CONFIG] {n}");
-                    }
+                }
+                let opts = TxOptions {
+                    allow_live_root: eff_live,
+                    allow_unsigned,
+                    verifying_key_hex: resolve_pubkey_hex(pubkey.as_ref(), allow_unsigned, is_def)?,
+                    allow_privileged_bits,
+                    preserve_modified: false,
+                    force_remove_modified: false,
+                };
+                if all_local {
+                    let archive_paths: Vec<PathBuf> = archives.iter().map(PathBuf::from).collect();
+                    let limits = ArchiveLimits {
+                        allow_privileged_bits,
+                        ..Default::default()
+                    };
+                    let res = upgrade_packages(&root_path, &archive_paths, &opts, limits)
+                        .map_err(|e| e.to_string())?;
+                    print_op_summaries(&res, json);
+                } else {
+                    let repo_name = resolve_repo_name(&root_path, repo.as_deref(), eff_live)?;
+                    let res = repo_client_install_or_upgrade(
+                        &root_path,
+                        &repo_name,
+                        &archives,
+                        &opts,
+                        now,
+                        true,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    print_op_summaries(&res, json);
+                }
+            }
+        }
+        Commands::FullUpgrade {
+            root,
+            repo,
+            pubkey,
+            allow_unsigned,
+            allow_privileged_bits,
+            dry_run,
+            allow_live_root,
+            json,
+        } => {
+            execute_system_upgrade(
+                root,
+                repo,
+                pubkey,
+                true,
+                dry_run,
+                allow_unsigned,
+                allow_privileged_bits,
+                allow_live_root,
+                now,
+                json,
+            )?;
+        }
+        Commands::Search {
+            query,
+            root,
+            repo,
+            allow_live_root,
+            json,
+        } => {
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
+            let repo_name = resolve_repo_name(&root_path, repo.as_deref(), eff_live)?;
+            let hits = repo_client_search(&root_path, &repo_name, query.as_deref(), eff_live)
+                .map_err(|e| format!("{e} (try running 'run0 furpkg update' first)"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits).unwrap());
+            } else if hits.is_empty() {
+                println!("No matching packages found in repository '{repo_name}'.");
+            } else {
+                for p in hits {
+                    println!(
+                        "{}\t{}-{}\t{}\t{}",
+                        p.name, p.version, p.release, p.architecture, p.description
+                    );
                 }
             }
         }
@@ -424,13 +777,14 @@ fn run() -> Result<(), String> {
             allow_live_root,
             json,
         } => {
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
             let opts = TxOptions {
-                allow_live_root,
+                allow_live_root: eff_live,
                 preserve_modified,
                 force_remove_modified,
                 ..Default::default()
             };
-            let res = remove_packages(&root, &names, &opts).map_err(|e| e.to_string())?;
+            let res = remove_packages(&root_path, &names, &opts).map_err(|e| e.to_string())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res).unwrap());
             } else {
@@ -450,7 +804,8 @@ fn run() -> Result<(), String> {
             allow_live_root,
             json,
         } => {
-            let conn = open_db(&root, allow_live_root).map_err(|e| e.to_string())?;
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
+            let conn = open_db(&root_path, eff_live).map_err(|e| e.to_string())?;
             let pkgs = list_packages(&conn).map_err(|e| e.to_string())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&pkgs).unwrap());
@@ -466,7 +821,8 @@ fn run() -> Result<(), String> {
             allow_live_root,
             json,
         } => {
-            let conn = open_db(&root, allow_live_root).map_err(|e| e.to_string())?;
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
+            let conn = open_db(&root_path, eff_live).map_err(|e| e.to_string())?;
             let pkg = get_package(&conn, &name)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("package '{name}' is not installed"))?;
@@ -489,7 +845,8 @@ fn run() -> Result<(), String> {
             allow_live_root,
             json,
         } => {
-            let rep = verify_installed(&root, name.as_deref(), allow_live_root)
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
+            let rep = verify_installed(&root_path, name.as_deref(), eff_live)
                 .map_err(|e| e.to_string())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep).unwrap());
@@ -518,7 +875,8 @@ fn run() -> Result<(), String> {
             allow_live_root,
             json,
         } => {
-            let rep = recover_root(&root, allow_live_root).map_err(|e| e.to_string())?;
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
+            let rep = recover_root(&root_path, eff_live).map_err(|e| e.to_string())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep).unwrap());
             } else {
@@ -548,7 +906,8 @@ fn run() -> Result<(), String> {
             trusted_root,
             allow_live_root,
         } => {
-            let cfg = repo_client_add(&root, &name, &url, &trusted_root, allow_live_root)
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
+            let cfg = repo_client_add(&root_path, &name, &url, &trusted_root, eff_live)
                 .map_err(|e| e.to_string())?;
             println!("ADDED REPO '{}' -> {}", cfg.name, cfg.url);
         }
@@ -558,8 +917,9 @@ fn run() -> Result<(), String> {
             allow_live_root,
             json,
         } => {
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
             let rep =
-                repo_client_sync(&root, &name, now, allow_live_root).map_err(|e| e.to_string())?;
+                repo_client_sync(&root_path, &name, now, eff_live).map_err(|e| e.to_string())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep).unwrap());
             } else {
@@ -581,7 +941,8 @@ fn run() -> Result<(), String> {
             allow_live_root,
             json,
         } => {
-            let hits = repo_client_search(&root, &name, query.as_deref(), allow_live_root)
+            let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
+            let hits = repo_client_search(&root_path, &name, query.as_deref(), eff_live)
                 .map_err(|e| e.to_string())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&hits).unwrap());
@@ -600,29 +961,17 @@ fn run() -> Result<(), String> {
             allow_live_root,
             json,
         } => {
+            let (root_path, eff_live, is_def) = resolve_root(root, allow_live_root);
             let opts = TxOptions {
-                allow_live_root,
-                verifying_key_hex: load_pubkey_hex(pubkey.as_ref())?,
+                allow_live_root: eff_live,
+                verifying_key_hex: resolve_pubkey_hex(pubkey.as_ref(), false, is_def)?,
                 ..Default::default()
             };
             let res = repo_client_install_or_upgrade(
-                &root, &name, &packages, &opts, now, upgrade,
+                &root_path, &name, &packages, &opts, now, upgrade,
             )
             .map_err(|e| e.to_string())?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&res).unwrap());
-            } else {
-                for s in res {
-                    println!(
-                        "{} {} ({:?} -> {:?}, files={})",
-                        s.action.to_uppercase(),
-                        s.package_name,
-                        s.old_version,
-                        s.new_version,
-                        s.files_affected
-                    );
-                }
-            }
+            print_op_summaries(&res, json);
         }
     }
     Ok(())
@@ -633,6 +982,9 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("ERROR: {msg}");
+            if msg.contains("Permission denied") {
+                eprintln!("HINT: Run with root privileges, e.g. 'run0 furpkg ...'");
+            }
             ExitCode::from(2)
         }
     }

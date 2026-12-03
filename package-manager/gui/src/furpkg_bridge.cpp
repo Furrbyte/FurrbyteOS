@@ -18,7 +18,7 @@ void FurpkgBridge::setStatus(const QString &status) {
     }
 }
 
-QString FurpkgBridge::runCommand(const QString &program, const QStringList &args, int *exitCode) {
+QString FurpkgBridge::runCommand(const QString &program, const QStringList &args, int *exitCode, int timeoutMs) {
     m_busy = true;
     emit busyChanged();
     QProcess proc;
@@ -43,7 +43,7 @@ QString FurpkgBridge::runCommand(const QString &program, const QStringList &args
         emit busyChanged();
         return proc.errorString();
     }
-    timer.start(120000);
+    timer.start(timeoutMs);
     loop.exec();
     timer.stop();
 
@@ -56,7 +56,7 @@ QString FurpkgBridge::runCommand(const QString &program, const QStringList &args
     m_busy = false;
     emit busyChanged();
     if (timedOut) {
-        return QStringLiteral("Package command timed out after 120s");
+        return QString("Package command timed out after %1s").arg(timeoutMs / 1000);
     }
     if (!finished) {
         return proc.errorString();
@@ -100,6 +100,21 @@ QString FurpkgBridge::syncRepository(const QString &repoName) {
     int rc = -1;
     const QString out = runCommand("/usr/bin/pkexec", {"/usr/libexec/furrbyte-pkg-helper", "repo-sync", repoName}, &rc);
     setStatus(rc == 0 ? QString("Synced repo '%1': %2").arg(repoName, out) : QString("Sync failed: %1").arg(out));
+    return m_lastStatus;
+}
+
+QString FurpkgBridge::checkUpdates(const QString &repoName) {
+    int rc = -1;
+    const QString out = runCommand("/usr/bin/pkexec", {"/usr/libexec/furrbyte-pkg-helper", "update", repoName}, &rc);
+    setStatus(rc == 0 ? out : QString("Update check failed: %1").arg(out));
+    return m_lastStatus;
+}
+
+QString FurpkgBridge::upgradeSystem(const QString &repoName) {
+    int rc = -1;
+    const QString out = runCommand("/usr/bin/pkexec", {"/usr/libexec/furrbyte-pkg-helper", "system-upgrade", repoName}, &rc, 600000);
+    refreshInstalled();
+    setStatus(rc == 0 ? QString("System update complete:\n%1").arg(out) : QString("System upgrade failed: %1").arg(out));
     return m_lastStatus;
 }
 

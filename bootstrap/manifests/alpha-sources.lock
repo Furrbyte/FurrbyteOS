@@ -395,3 +395,123 @@ stage = "beta1-mesa-deps"
 filename = "libdrm-2.4.134.tar.xz"
 url = "https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz"
 sha256 = "ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95"
+
+[[sources]]
+name = "bluez-qt"
+version = "6.32.0"
+stage = "beta1-laptop"
+filename = "bluez-qt-6.32.0.tar.xz"
+url = "https://download.kde.org/stable/frameworks/6.32/bluez-qt-6.32.0.tar.xz"
+sha256 = "53f9705366f1e142e921f3ec314d673d51341bd20d358c33ebe8fe4218d2cd6b"
+
+[[sources]]
+name = "bluedevil"
+version = "6.7.6"
+stage = "beta1-laptop"
+filename = "bluedevil-6.7.6.tar.xz"
+url = "https://download.kde.org/stable/plasma/6.7.6/bluedevil-6.7.6.tar.xz"
+sha256 = "2dd27d57ffd81389392c687491aa0c7eaf1dfa13e9eba5cdbf9206f1a415921b"
+
+[[sources]]
+name = "sbc"
+version = "2.1"
+stage = "beta1-laptop"
+filename = "sbc-2.1.tar.xz"
+url = "https://www.kernel.org/pub/linux/bluetooth/sbc-2.1.tar.xz"
+sha256 = "426633cabd7c798236443516dfa8335b47e004b0ef37ff107e0c7ead3299fcc2"
+
+[[sources]]
+name = "alsa-ucm-conf"
+version = "1.2.13"
+stage = "beta1-laptop"
+filename = "alsa-ucm-conf-1.2.13.tar.bz2"
+url = "https://www.alsa-project.org/files/pub/lib/alsa-ucm-conf-1.2.13.tar.bz2"
+sha256 = "4483b6e3983cca08fd326a73fbae449b5036e444fb1a07c0dee74b504b7ab5af"
+
+[[sources]]
+name = "sof-bin"
+version = "2026.09.2"
+stage = "beta1-laptop"
+filename = "sof-bin-2026.09.2.tar.gz"
+url = "https://github.com/thesofproject/sof-bin/releases/download/v2026.09.2/sof-bin-2026.09.2.tar.gz"
+sha256 = "5f7bc30b2b5c1e6b0da55a33fc44e2b7f56ae9b06952edcde614f51ef6b943e1"
+
+[[sources]]
+name = "upower"
+version = "1.91.5"
+stage = "beta1-laptop"
+filename = "upower-v1.91.5.tar.bz2"
+url = "https://gitlab.freedesktop.org/upower/upower/-/archive/v1.91.5/upower-v1.91.5.tar.bz2"
+sha256 = "c465a1c7fc05d00ac2bc7321c19b9b7e479410d8392bd7eb3e714275729629fd"
+
+[[sources]]
+name = "power-profiles-daemon"
+version = "0.30"
+stage = "beta1-laptop"
+filename = "power-profiles-daemon-0.30.tar.bz2"
+url = "https://gitlab.freedesktop.org/upower/power-profiles-daemon/-/archive/0.30/power-profiles-daemon-0.30.tar.bz2"
+sha256 = "528ee5b8ca0a27d8d66128ebf850e23be9571dc130cf2a82dd2463dac7d3a92f"
+
+[[sources]]
+name = "exfatprogs"
+version = "1.4.5"
+stage = "beta1-laptop"
+filename = "exfatprogs-1.4.5.tar.xz"
+url = "https://github.com/exfatprogs/exfatprogs/releases/download/1.4.5/exfatprogs-1.4.5.tar.xz"
+sha256 = "68464a07d90e9fda5475df68800b88eac2bc76076d157fd13cd8d936e0c369b0"
+
+[[sources]]
+name = "libbytesize"
+version = "2.11"
+stage = "beta1-laptop"
+filename = "libbytesize-2.11.tar.gz"
+url = "https://github.com/storaged-project/libbytesize/releases/download/2.11/libbytesize-2.11.tar.gz"
+sha256 = "1f6ce157750ed1201ce83edd3c23d997a615c7da30f9a0e5bb44635f66768d81"
+
+[[sources]]
+name = "libnvme"
+version = "1.16.2"
+stage = "beta1-laptop"
+filename = "libnvme-1.16.2.tar.gz"
+url = "https://github.com/linux-nvme/libnvme/archive/refs/tags/v1.16.2.tar.gz"
+sha256 = "1d850d5a871559abf641d6e6b63bb86047e4cb26f3ad144597c2c64b3cff7231"
+
+[[sources]]
+name = "libblockdev"
+version = "3.6.0"
+stage = "beta1-laptop"
+filename = "libblockdev-3.6.0.tar.gz"
+url = "https://github.com/storaged-project/libblockdev/releases/download/3.6.0/libblockdev-3.6.0.tar.gz"
+sha256 = "9c21338257746cd00c25fcf5975716d016b6d43bfde20ee21f254cbf7d0d2742"
+
+[[sources]]
+name = "udisks2"
+version = "2.12.0"
+stage = "beta1-laptop"
+filename = "udisks-2.12.0.tar.bz2"
+url = "https://github.com/storaged-project/udisks/releases/download/udisks-2.12.0/udisks-2.12.0.tar.bz2"
+sha256 = "dd709167fddf07b14f8175dbb3ab0c372147f66b437cc2341a9f97d79303c71f"
+
+[[sources]]
+name = "keyutils"
+version = "1.6.3"
+stage = "beta1-laptop"
+filename = "keyutils-1.6.3.tar.gz"
+url = "https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git/snapshot/keyutils-1.6.3.tar.gz"
+sha256 = "a61d5706136ae4c05bd48f86186bcfdbd88dd8bd5107e3e195c924cfc1b39bb4"
+
+[[sources]]
+name = "htop"
+version = "3.4.1"
+stage = "beta1-extras"
+filename = "htop-3.4.1.tar.xz"
+url = "https://github.com/htop-dev/htop/releases/download/3.4.1/htop-3.4.1.tar.xz"
+sha256 = "904f7d4580fc11cffc7e0f06895a4789e0c1c054435752c151e812fead9f6220"
+
+[[sources]]
+name = "btop"
+version = "1.4.6"
+stage = "beta1-extras"
+filename = "btop-1.4.6.tar.gz"
+url = "https://github.com/aristocratos/btop/archive/refs/tags/v1.4.6.tar.gz"
+sha256 = "4beb90172c6acaac08c1b4a5112fb616772e214a7ef992bcbd461453295a58be"

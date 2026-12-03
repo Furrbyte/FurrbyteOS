@@ -15,8 +15,16 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub const TUF_SPEC_VERSION: &str = "1.0.31";
+pub const PRIVILEGED_PACKAGE_ALLOWLIST: &[&str] = &[
+    "dbus",
+    "shadow",
+    "util-linux",
+    "polkit",
+    "linux-pam",
+];
 const MAX_HTTP_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
 const MAX_ROOT_ROTATIONS: u64 = 64;
 
@@ -181,6 +189,33 @@ pub struct RepoPublishReport {
     pub snapshot_version: u64,
     pub timestamp_version: u64,
     pub package_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpgradablePackage {
+    pub name: String,
+    pub installed_version: String,
+    pub candidate_version: String,
+    pub filename: String,
+    pub length: u64,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoUpdateCheckReport {
+    pub sync: RepoSyncReport,
+    pub upgradable: Vec<UpgradablePackage>,
+    pub new_in_repo: Vec<RepoPackageEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemUpgradeReport {
+    pub sync: RepoSyncReport,
+    pub dry_run: bool,
+    pub planned_upgrades: Vec<UpgradablePackage>,
+    pub planned_new_installs: Vec<RepoPackageEntry>,
+    pub operations: Vec<PackageOpSummary>,
+    pub post_upgrade_hooks: Vec<String>,
 }
 
 /// Serialize any serde value into OLPC / TUF Canonical JSON bytes.
@@ -838,6 +873,25 @@ pub fn repo_client_sync(
     })
 }
 
+pub fn repo_client_list_repos(root: &Path, allow_live_root: bool) -> FurResult<Vec<String>> {
+    let sdir = ensure_initialized_root(root, allow_live_root)?;
+    let repos_dir = sdir.join("repos");
+    if !repos_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&repos_dir)? {
+        let p = entry?.path();
+        if p.is_dir() && p.join("repo.toml").is_file() {
+            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 pub fn repo_client_search(
     root: &Path,
     repo_name: &str,
@@ -861,6 +915,443 @@ pub fn repo_client_search(
         .collect())
 }
 
+fn build_latest_by_name(index: &RepoIndex) -> FurResult<BTreeMap<String, RepoPackageEntry>> {
+    let mut latest_by_name: BTreeMap<String, RepoPackageEntry> = BTreeMap::new();
+    for entry in &index.packages {
+        let replace = match latest_by_name.get(&entry.name) {
+            None => true,
+            Some(cur) => {
+                let v_new = FurVersion::from_parts(&entry.version, entry.release)?;
+                let v_cur = FurVersion::from_parts(&cur.version, cur.release)?;
+                v_new > v_cur
+            }
+        };
+        if replace {
+            latest_by_name.insert(entry.name.clone(), entry.clone());
+        }
+    }
+    Ok(latest_by_name)
+}
+
+fn load_installed_versions(
+    root: &Path,
+    allow_live_root: bool,
+) -> FurResult<(
+    BTreeMap<String, FurVersion>,
+    BTreeMap<String, Vec<(String, FurVersion)>>,
+)> {
+    let conn = crate::db::open_db(root, allow_live_root)?;
+    let pkgs = crate::db::list_packages(&conn)?;
+    let mut installed_map = BTreeMap::new();
+    let mut provides_map: BTreeMap<String, Vec<(String, FurVersion)>> = BTreeMap::new();
+    for p in pkgs {
+        if let Ok(v) = FurVersion::from_parts(&p.version, p.release) {
+            for raw_prov in &p.provides {
+                if let Ok(spec) = DependencySpec::parse(raw_prov) {
+                    let pver = spec
+                        .constraint
+                        .map(|c| c.version)
+                        .unwrap_or_else(|| v.clone());
+                    provides_map
+                        .entry(spec.name)
+                        .or_default()
+                        .push((p.name.clone(), pver));
+                }
+            }
+            installed_map.insert(p.name, v);
+        }
+    }
+    Ok((installed_map, provides_map))
+}
+
+fn is_installed_dep_satisfied(
+    spec: &DependencySpec,
+    installed_map: &BTreeMap<String, FurVersion>,
+    provides_map: &BTreeMap<String, Vec<(String, FurVersion)>>,
+) -> bool {
+    if installed_map
+        .get(&spec.name)
+        .map(|v| spec.is_satisfied_by(&spec.name, v))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    provides_map
+        .get(&spec.name)
+        .map(|owners| {
+            owners
+                .iter()
+                .any(|(_, pver)| spec.is_satisfied_by(&spec.name, pver))
+        })
+        .unwrap_or(false)
+}
+
+fn resolve_repo_closure(
+    repo_name: &str,
+    requested_names: &[String],
+    latest_by_name: &BTreeMap<String, RepoPackageEntry>,
+    installed_map: &BTreeMap<String, FurVersion>,
+    provides_map: &BTreeMap<String, Vec<(String, FurVersion)>>,
+) -> FurResult<BTreeMap<String, RepoPackageEntry>> {
+    let mut selected: BTreeMap<String, RepoPackageEntry> = BTreeMap::new();
+    let mut queue: Vec<String> = requested_names.to_vec();
+    while let Some(pkg_name) = queue.pop() {
+        if selected.contains_key(&pkg_name) {
+            continue;
+        }
+        let Some(entry) = latest_by_name.get(&pkg_name) else {
+            return Err(FurError::RepoError(format!(
+                "package '{pkg_name}' not found in repository '{repo_name}'"
+            )));
+        };
+        selected.insert(pkg_name.clone(), entry.clone());
+        for dep_raw in &entry.dependencies {
+            let spec = DependencySpec::parse(dep_raw)?;
+            if !is_installed_dep_satisfied(&spec, installed_map, provides_map)
+                && !selected.contains_key(&spec.name)
+            {
+                queue.push(spec.name);
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn download_verified_targets(
+    cfg: &ClientRepoConfig,
+    targets_doc: &Signed<TargetsMetadata>,
+    selected: &BTreeMap<String, RepoPackageEntry>,
+    cache_dir: &Path,
+) -> FurResult<Vec<(String, PathBuf)>> {
+    fs::create_dir_all(cache_dir)?;
+    let mut downloaded = Vec::with_capacity(selected.len());
+    for entry in selected.values() {
+        let tdesc = targets_doc.signed.targets.get(&entry.filename).ok_or_else(|| {
+            FurError::RepoError(format!(
+                "package '{}' missing from verified targets.json",
+                entry.filename
+            ))
+        })?;
+        let expected_sha = tdesc.hashes.get("sha256").map(|s| s.as_str()).unwrap_or("");
+        let cached = cache_dir.join(&entry.filename);
+        if cached.is_file() {
+            if let Ok((sha, len)) = sha256_file(&cached) {
+                if len == tdesc.length && sha == expected_sha {
+                    downloaded.push((entry.name.clone(), cached));
+                    continue;
+                }
+            }
+        }
+        let raw = fetch_remote_required(&cfg.url, &format!("targets/{}", entry.filename))?;
+        let actual_len = raw.len() as u64;
+        let actual_sha = sha256_bytes(&raw);
+        if actual_len != tdesc.length || actual_sha != expected_sha {
+            return Err(FurError::RepoError(format!(
+                "TUF target verification failed for '{}': expected len={} sha256={}, got len={} sha256={}",
+                entry.filename, tdesc.length, expected_sha, actual_len, actual_sha
+            )));
+        }
+        atomic_write_bytes(&cached, &raw)?;
+        downloaded.push((entry.name.clone(), cached));
+    }
+    Ok(downloaded)
+}
+
+fn apply_repo_transactions(
+    root: &Path,
+    downloaded: &[(String, PathBuf)],
+    tx_opts: &TxOptions,
+    allow_upgrade: bool,
+) -> FurResult<Vec<PackageOpSummary>> {
+    if downloaded.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut base_verify = VerifyOptions {
+        allow_unsigned: tx_opts.allow_unsigned,
+        verifying_key_hex: tx_opts.verifying_key_hex.clone(),
+        allow_privileged_bits: tx_opts.allow_privileged_bits,
+    };
+    if base_verify.verifying_key_hex.is_none() {
+        base_verify.allow_unsigned = true;
+    }
+
+    // Fail-closed pre-flight: only allowlisted base packages may carry setuid/setgid bits.
+    let mut has_allowlisted = false;
+    for (name, path) in downloaded {
+        let is_allowlisted = PRIVILEGED_PACKAGE_ALLOWLIST.contains(&name.as_str());
+        if is_allowlisted {
+            has_allowlisted = true;
+        }
+        let mut pkg_vopts = base_verify.clone();
+        pkg_vopts.allow_privileged_bits = tx_opts.allow_privileged_bits || is_allowlisted;
+        let limits = ArchiveLimits {
+            allow_privileged_bits: pkg_vopts.allow_privileged_bits,
+            ..Default::default()
+        };
+        let verified = verify_package(path, &pkg_vopts, limits)?;
+        if verified.info.name != *name {
+            return Err(FurError::RepoError(format!(
+                "archive '{}' declares package '{}', expected '{}'",
+                path.display(),
+                verified.info.name,
+                name
+            )));
+        }
+    }
+
+    let allow_priv = tx_opts.allow_privileged_bits || has_allowlisted;
+    let mut effective_opts = tx_opts.clone();
+    if effective_opts.verifying_key_hex.is_none() {
+        effective_opts.allow_unsigned = true;
+    }
+    effective_opts.allow_privileged_bits = allow_priv;
+    let limits = ArchiveLimits {
+        allow_privileged_bits: allow_priv,
+        ..Default::default()
+    };
+    let archive_paths: Vec<PathBuf> = downloaded.iter().map(|(_, p)| p.clone()).collect();
+    if allow_upgrade {
+        upgrade_packages(root, &archive_paths, &effective_opts, limits)
+    } else {
+        install_packages(root, &archive_paths, &effective_opts, limits)
+    }
+}
+
+fn discover_newest_kernel_release(boot_dir: &Path) -> Option<String> {
+    let entries = fs::read_dir(boot_dir).ok()?;
+    let mut candidates: Vec<(Vec<u64>, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_symlink() || !m.is_file())
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if let Some(rel) = fname.strip_prefix("vmlinuz-") {
+            if !rel.is_empty() && rel != "furrbyte" {
+                let nums = rel
+                    .split(['.', '-', '_'])
+                    .map_while(|p| p.parse::<u64>().ok())
+                    .collect();
+                candidates.push((nums, rel.to_string()));
+            }
+        }
+    }
+    candidates.sort();
+    candidates.pop().map(|(_, rel)| rel)
+}
+
+fn sync_esp_kernel_if_present(krel: &str, hooks: &mut Vec<String>) {
+    let src = PathBuf::from(format!("/boot/vmlinuz-{krel}"));
+    if !src.is_file() {
+        return;
+    }
+    for dir_str in ["/boot/efi/boot", "/boot/efi/EFI/furrbyte"] {
+        let dir = Path::new(dir_str);
+        if !dir.is_dir() {
+            continue;
+        }
+        let has_existing_kernel = fs::read_dir(dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_str()
+                    .map(|n| n.starts_with("vmlinuz-"))
+                    .unwrap_or(false)
+            });
+        if !has_existing_kernel {
+            continue;
+        }
+        let dst = dir.join(format!("vmlinuz-{krel}"));
+        match fs::copy(&src, &dst).and_then(|_| File::open(&dst).and_then(|f| f.sync_all())) {
+            Ok(()) => hooks.push(format!("esp-kernel-sync:{}", dst.display())),
+            Err(e) => hooks.push(format!("esp-kernel-sync:{}:warn({e})", dst.display())),
+        }
+    }
+}
+
+fn run_hook_cmd(label: &str, bin_candidates: &[&str], args: &[&str], hooks: &mut Vec<String>) {
+    let Some(bin) = bin_candidates.iter().find(|p| Path::new(p).is_file()) else {
+        return;
+    };
+    match Command::new(bin).args(args).output() {
+        Ok(out) if out.status.success() => hooks.push(label.to_string()),
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            hooks.push(format!("{label}:warn(exit={}, {err})", out.status));
+        }
+        Err(e) => hooks.push(format!("{label}:warn({e})")),
+    }
+}
+
+/// Run system finalizers on live root `/` after repo transactions commit.
+pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> Vec<String> {
+    if ops.is_empty()
+        || !fs::canonicalize(root)
+            .map(|p| p == Path::new("/"))
+            .unwrap_or(false)
+    {
+        return Vec::new();
+    }
+    let mut hooks = Vec::new();
+    run_hook_cmd("ldconfig", &["/usr/sbin/ldconfig", "/sbin/ldconfig"], &[], &mut hooks);
+
+    if ops.iter().any(|o| o.package_name == "furrbyte-linux-kernel") {
+        if let Some(krel) = discover_newest_kernel_release(Path::new("/boot")) {
+            let label = format!("depmod:{krel}");
+            run_hook_cmd(
+                &label,
+                &["/usr/sbin/depmod", "/usr/bin/depmod", "/sbin/depmod"],
+                &["-a", &krel],
+                &mut hooks,
+            );
+            sync_esp_kernel_if_present(&krel, &mut hooks);
+        }
+    }
+
+    run_hook_cmd("systemd-hwdb", &["/usr/bin/systemd-hwdb"], &["update"], &mut hooks);
+    if Path::new("/usr/share/glib-2.0/schemas").is_dir() {
+        run_hook_cmd(
+            "glib-compile-schemas",
+            &["/usr/bin/glib-compile-schemas"],
+            &["/usr/share/glib-2.0/schemas"],
+            &mut hooks,
+        );
+    }
+    if Path::new("/usr/share/icons/hicolor/index.theme").is_file() {
+        run_hook_cmd(
+            "gtk-update-icon-cache",
+            &["/usr/bin/gtk-update-icon-cache"],
+            &["-f", "-t", "/usr/share/icons/hicolor"],
+            &mut hooks,
+        );
+    }
+    if Path::new("/run/systemd/system").is_dir() {
+        run_hook_cmd(
+            "systemctl-daemon-reload",
+            &["/usr/bin/systemctl", "/bin/systemctl"],
+            &["daemon-reload"],
+            &mut hooks,
+        );
+    }
+    hooks
+}
+
+/// Check configured repo for available upgrades and uninstalled packages.
+pub fn repo_client_check_updates(
+    root: &Path,
+    repo_name: &str,
+    now: DateTime<Utc>,
+    allow_live_root: bool,
+) -> FurResult<RepoUpdateCheckReport> {
+    let sync = repo_client_sync(root, repo_name, now, allow_live_root)?;
+    let rdir = client_repo_dir(root, repo_name)?;
+    let index: RepoIndex = serde_json::from_slice(&fs::read(rdir.join("index.json"))?)
+        .map_err(|e| FurError::RepoError(e.to_string()))?;
+    let latest_by_name = build_latest_by_name(&index)?;
+    let (installed_map, _) = load_installed_versions(root, allow_live_root)?;
+
+    let mut upgradable = Vec::new();
+    let mut new_in_repo = Vec::new();
+    for entry in latest_by_name.into_values() {
+        let v_repo = FurVersion::from_parts(&entry.version, entry.release)?;
+        match installed_map.get(&entry.name) {
+            Some(v_inst) if v_repo > *v_inst => {
+                upgradable.push(UpgradablePackage {
+                    name: entry.name,
+                    installed_version: v_inst.to_string(),
+                    candidate_version: v_repo.to_string(),
+                    filename: entry.filename,
+                    length: entry.length,
+                    description: entry.description,
+                });
+            }
+            Some(_) => {}
+            None => new_in_repo.push(entry),
+        }
+    }
+
+    Ok(RepoUpdateCheckReport {
+        sync,
+        upgradable,
+        new_in_repo,
+    })
+}
+
+/// Upgrade all outdated installed packages (and optionally install new repo packages).
+pub fn repo_client_system_upgrade(
+    root: &Path,
+    repo_name: &str,
+    tx_opts: &TxOptions,
+    now: DateTime<Utc>,
+    install_new: bool,
+    dry_run: bool,
+) -> FurResult<SystemUpgradeReport> {
+    let check = repo_client_check_updates(root, repo_name, now, tx_opts.allow_live_root)?;
+    let planned_upgrades = check.upgradable;
+    let planned_new_installs = if install_new {
+        check.new_in_repo
+    } else {
+        Vec::new()
+    };
+
+    let mut targets: Vec<String> = planned_upgrades.iter().map(|u| u.name.clone()).collect();
+    for np in &planned_new_installs {
+        targets.push(np.name.clone());
+    }
+
+    if targets.is_empty() || dry_run {
+        return Ok(SystemUpgradeReport {
+            sync: check.sync,
+            dry_run,
+            planned_upgrades,
+            planned_new_installs,
+            operations: Vec::new(),
+            post_upgrade_hooks: Vec::new(),
+        });
+    }
+
+    let rdir = client_repo_dir(root, repo_name)?;
+    let cfg: ClientRepoConfig = toml::from_str(&fs::read_to_string(rdir.join("repo.toml"))?)
+        .map_err(|e| FurError::RepoError(e.to_string()))?;
+    let targets_doc: Signed<TargetsMetadata> =
+        serde_json::from_slice(&fs::read(rdir.join("targets.json"))?)
+            .map_err(|e| FurError::RepoError(e.to_string()))?;
+    let index: RepoIndex = serde_json::from_slice(&fs::read(rdir.join("index.json"))?)
+        .map_err(|e| FurError::RepoError(e.to_string()))?;
+
+    let latest_by_name = build_latest_by_name(&index)?;
+    let (installed_map, provides_map) = load_installed_versions(root, tx_opts.allow_live_root)?;
+    let selected = resolve_repo_closure(
+        repo_name,
+        &targets,
+        &latest_by_name,
+        &installed_map,
+        &provides_map,
+    )?;
+
+    let cache_dir = state_dir(root).join("cache").join(repo_name);
+    let downloaded = download_verified_targets(&cfg, &targets_doc, &selected, &cache_dir)?;
+    let operations = apply_repo_transactions(root, &downloaded, tx_opts, true)?;
+    let post_upgrade_hooks = run_live_post_upgrade_hooks(root, &operations);
+
+    Ok(SystemUpgradeReport {
+        sync: check.sync,
+        dry_run: false,
+        planned_upgrades,
+        planned_new_installs,
+        operations,
+        post_upgrade_hooks,
+    })
+}
+
 /// Download TUF-verified `.fur` packages (+ transitive dependencies from the repo) and install or upgrade them.
 pub fn repo_client_install_or_upgrade(
     root: &Path,
@@ -882,96 +1373,21 @@ pub fn repo_client_install_or_upgrade(
     let index: RepoIndex = serde_json::from_slice(&fs::read(rdir.join("index.json"))?)
         .map_err(|e| FurError::RepoError(e.to_string()))?;
 
-    // Pick highest version of each package name available in index
-    let mut latest_by_name: BTreeMap<String, RepoPackageEntry> = BTreeMap::new();
-    for entry in index.packages {
-        let replace = match latest_by_name.get(&entry.name) {
-            None => true,
-            Some(cur) => {
-                let v_new = FurVersion::from_parts(&entry.version, entry.release)?;
-                let v_cur = FurVersion::from_parts(&cur.version, cur.release)?;
-                v_new > v_cur
-            }
-        };
-        if replace {
-            latest_by_name.insert(entry.name.clone(), entry);
-        }
-    }
+    let latest_by_name = build_latest_by_name(&index)?;
+    let (installed_map, provides_map) = load_installed_versions(root, tx_opts.allow_live_root)?;
+    let selected = resolve_repo_closure(
+        repo_name,
+        requested_names,
+        &latest_by_name,
+        &installed_map,
+        &provides_map,
+    )?;
 
-    // Check already-installed packages to avoid re-downloading satisfied dependencies unless requested
-    let conn = crate::db::open_db(root, tx_opts.allow_live_root)?;
-    let installed_map: BTreeMap<String, FurVersion> = crate::db::list_packages(&conn)?
-        .into_iter()
-        .filter_map(|p| {
-            FurVersion::from_parts(&p.version, p.release)
-                .ok()
-                .map(|v| (p.name, v))
-        })
-        .collect();
-    drop(conn);
-
-    // Resolve transitive closure of requested packages from the repo index
-    let mut selected: BTreeMap<String, RepoPackageEntry> = BTreeMap::new();
-    let mut queue: Vec<String> = requested_names.to_vec();
-    while let Some(pkg_name) = queue.pop() {
-        if selected.contains_key(&pkg_name) {
-            continue;
-        }
-        let Some(entry) = latest_by_name.get(&pkg_name) else {
-            return Err(FurError::RepoError(format!(
-                "package '{pkg_name}' not found in repository '{repo_name}'"
-            )));
-        };
-        selected.insert(pkg_name.clone(), entry.clone());
-        for dep_raw in &entry.dependencies {
-            let spec = DependencySpec::parse(dep_raw)?;
-            let satisfied_installed = installed_map
-                .get(&spec.name)
-                .map(|v| spec.is_satisfied_by(&spec.name, v))
-                .unwrap_or(false);
-            if !satisfied_installed && !selected.contains_key(&spec.name) {
-                queue.push(spec.name);
-            }
-        }
-    }
-
-    // Download every selected `.fur` and verify exact length + SHA-256 against signed `targets.json`
     let cache_dir = state_dir(root).join("cache").join(repo_name);
-    fs::create_dir_all(&cache_dir)?;
-    let mut archive_paths = Vec::with_capacity(selected.len());
-    for entry in selected.values() {
-        let tdesc = targets_doc.signed.targets.get(&entry.filename).ok_or_else(|| {
-            FurError::RepoError(format!(
-                "package '{}' missing from verified targets.json",
-                entry.filename
-            ))
-        })?;
-        let raw = fetch_remote_required(&cfg.url, &format!("targets/{}", entry.filename))?;
-        let actual_len = raw.len() as u64;
-        let actual_sha = sha256_bytes(&raw);
-        let expected_sha = tdesc.hashes.get("sha256").map(|s| s.as_str()).unwrap_or("");
-        if actual_len != tdesc.length || actual_sha != expected_sha {
-            return Err(FurError::RepoError(format!(
-                "TUF target verification failed for '{}': expected len={} sha256={}, got len={} sha256={}",
-                entry.filename, tdesc.length, expected_sha, actual_len, actual_sha
-            )));
-        }
-        let cached = cache_dir.join(&entry.filename);
-        atomic_write_bytes(&cached, &raw)?;
-        archive_paths.push(cached);
-    }
-
-    // TUF already authenticated the `.fur` archive SHA-256; allow `.fur` without redundant inner sig if unsigned
-    let mut effective_opts = tx_opts.clone();
-    if effective_opts.verifying_key_hex.is_none() {
-        effective_opts.allow_unsigned = true;
-    }
-
-    if allow_upgrade {
-        upgrade_packages(root, &archive_paths, &effective_opts, ArchiveLimits::default())
-    } else {
-        install_packages(root, &archive_paths, &effective_opts, ArchiveLimits::default())
-    }
+    let downloaded = download_verified_targets(&cfg, &targets_doc, &selected, &cache_dir)?;
+    let ops = apply_repo_transactions(root, &downloaded, tx_opts, allow_upgrade)?;
+    let _hooks = run_live_post_upgrade_hooks(root, &ops);
+    Ok(ops)
 }
 
 struct RawVerifiedBundle {
@@ -1606,5 +2022,178 @@ mod tests {
         assert_eq!(rep_priv.package_count, 3);
         let ver = repo_verify_dir(&repo_dir, &repo_dir.join("metadata/1.root.json"), t0).unwrap();
         assert_eq!(ver.package_count, 3);
+    }
+
+    fn make_suid_pkg(dir: &Path, name: &str, ver: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let st = dir.join(format!("st-suid-{name}-{ver}"));
+        fs::create_dir_all(st.join("usr/bin")).unwrap();
+        let bin = st.join(format!("usr/bin/{name}"));
+        fs::write(&bin, b"SUID").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o4755)).unwrap();
+        let info = FurInfo {
+            schema_version: FUR_SCHEMA_VERSION,
+            name: name.to_string(),
+            version: ver.to_string(),
+            release: 1,
+            architecture: "x86_64".to_string(),
+            description: format!("Suid pkg {name}"),
+            license: "MIT".to_string(),
+            upstream_url: "https://example.org".to_string(),
+            build_source_id: name.to_string(),
+            build_epoch: 1744156800,
+            dependencies: Vec::new(),
+            conflicts: Vec::new(),
+            provides: Vec::new(),
+            replaces: Vec::new(),
+            config_files: Vec::new(),
+            triggers: Vec::new(),
+        };
+        let out = dir.join(format!("{name}-{ver}-1-x86_64.fur"));
+        pack_package(
+            &st,
+            &info,
+            &out,
+            None,
+            ArchiveLimits {
+                allow_privileged_bits: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        out
+    }
+
+    #[test]
+    fn tuf_repo_check_updates_system_upgrade_and_privileged_allowlist() {
+        let tmp = TempDir::new().unwrap();
+        let repo_dir = tmp.path().join("repo");
+        let key_dir = tmp.path().join("keys");
+        let client_root = tmp.path().join("client-root");
+        init_root(&client_root, false).unwrap();
+
+        let t0 = DateTime::parse_from_rfc3339("2026-12-02T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        repo_init(&repo_dir, &key_dir, t0).unwrap();
+
+        let branding_v1 = make_pkg(tmp.path(), "furrbyte-branding", "1.0", vec![], b"BRAND_V1");
+        let allow_unsigned = VerifyOptions {
+            allow_unsigned: true,
+            ..Default::default()
+        };
+        repo_add_packages(&repo_dir, &key_dir, &[branding_v1], &allow_unsigned, t0).unwrap();
+
+        let repo_url = format!("file://{}", repo_dir.display());
+        repo_client_add(
+            &client_root,
+            "dev",
+            &repo_url,
+            &repo_dir.join("metadata/1.root.json"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            repo_client_list_repos(&client_root, false).unwrap(),
+            vec!["dev".to_string()]
+        );
+
+        let tx_opts = TxOptions::default();
+        repo_client_install_or_upgrade(
+            &client_root,
+            "dev",
+            &["furrbyte-branding".to_string()],
+            &tx_opts,
+            t0,
+            false,
+        )
+        .unwrap();
+
+        // Publish branding v2 depending on new_dep, plus unrelated optional package `htop` and allowlisted `polkit`
+        let new_dep = make_pkg(tmp.path(), "upower", "1.0", vec![], b"UPOWER");
+        let branding_v2 = make_pkg(
+            tmp.path(),
+            "furrbyte-branding",
+            "2.0",
+            vec!["upower >= 1.0"],
+            b"BRAND_V2",
+        );
+        let htop = make_pkg(tmp.path(), "htop", "3.4", vec![], b"HTOP");
+        repo_add_packages(
+            &repo_dir,
+            &key_dir,
+            &[new_dep, branding_v2, htop],
+            &allow_unsigned,
+            t0,
+        )
+        .unwrap();
+
+        let check = repo_client_check_updates(&client_root, "dev", t0, false).unwrap();
+        assert_eq!(check.upgradable.len(), 1);
+        assert_eq!(check.upgradable[0].name, "furrbyte-branding");
+        assert_eq!(check.new_in_repo.len(), 2);
+
+        // Dry run changes nothing
+        let dry = repo_client_system_upgrade(&client_root, "dev", &tx_opts, t0, false, true).unwrap();
+        assert!(dry.dry_run);
+        assert_eq!(dry.planned_upgrades.len(), 1);
+        assert!(dry.operations.is_empty());
+        assert_eq!(
+            fs::read(client_root.join("usr/bin/furrbyte-branding")).unwrap(),
+            b"BRAND_V1"
+        );
+
+        // Real system upgrade updates furrbyte-branding & pulls its new dep `upower`, without installing optional `htop`
+        let up = repo_client_system_upgrade(&client_root, "dev", &tx_opts, t0, false, false).unwrap();
+        assert!(!up.dry_run);
+        assert_eq!(up.operations.len(), 2);
+        assert_eq!(
+            fs::read(client_root.join("usr/bin/furrbyte-branding")).unwrap(),
+            b"BRAND_V2"
+        );
+        assert_eq!(fs::read(client_root.join("usr/bin/upower")).unwrap(), b"UPOWER");
+        assert!(!client_root.join("usr/bin/htop").exists());
+
+        // Second check is up to date for installed packages, and cache reuse skips network when identical
+        let up2 = repo_client_system_upgrade(&client_root, "dev", &tx_opts, t0, false, false).unwrap();
+        assert!(up2.planned_upgrades.is_empty());
+
+        // `full-upgrade` (install_new = true) installs remaining optional packages (`htop`)
+        let full = repo_client_system_upgrade(&client_root, "dev", &tx_opts, t0, true, false).unwrap();
+        assert_eq!(full.operations.len(), 1);
+        assert_eq!(fs::read(client_root.join("usr/bin/htop")).unwrap(), b"HTOP");
+
+        // Privileged bit policy: allowlisted `polkit` installs cleanly; non-allowlisted `evilpriv` fails closed!
+        let polkit_pkg = make_suid_pkg(tmp.path(), "polkit", "125");
+        let evil_pkg = make_suid_pkg(tmp.path(), "evilpriv", "1.0");
+        let add_priv = VerifyOptions {
+            allow_unsigned: true,
+            allow_privileged_bits: true,
+            ..Default::default()
+        };
+        repo_add_packages(&repo_dir, &key_dir, &[polkit_pkg, evil_pkg], &add_priv, t0).unwrap();
+
+        let polkit_res = repo_client_install_or_upgrade(
+            &client_root,
+            "dev",
+            &["polkit".to_string()],
+            &tx_opts,
+            t0,
+            true,
+        )
+        .unwrap();
+        assert_eq!(polkit_res.len(), 1);
+        assert!(client_root.join("usr/bin/polkit").is_file());
+
+        let evil_res = repo_client_install_or_upgrade(
+            &client_root,
+            "dev",
+            &["evilpriv".to_string()],
+            &tx_opts,
+            t0,
+            true,
+        );
+        assert!(evil_res.is_err());
+        assert!(!client_root.join("usr/bin/evilpriv").exists());
     }
 }

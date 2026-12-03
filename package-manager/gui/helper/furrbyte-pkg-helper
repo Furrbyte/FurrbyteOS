@@ -19,12 +19,22 @@ case "$CMD" in
     validate_ident "$REPO"
     exec /usr/bin/furpkg repo-sync --root / --allow-live-root --name "$REPO"
     ;;
+  update)
+    REPO="${2:-}"
+    validate_ident "$REPO"
+    exec /usr/bin/furpkg update --root / --allow-live-root --repo "$REPO"
+    ;;
+  system-upgrade)
+    REPO="${2:-}"
+    validate_ident "$REPO"
+    exec /usr/bin/furpkg upgrade --root / --allow-live-root --repo "$REPO" --pubkey /etc/furpkg/dev-pkg.pub
+    ;;
   repo-install)
     REPO="${2:-}"
     PKG="${3:-}"
     validate_ident "$REPO"
     validate_ident "$PKG"
-    exec /usr/bin/furpkg repo-install --root / --allow-live-root --name "$REPO" --pubkey /etc/furpkg/dev-pkg.pub "$PKG"
+    exec /usr/bin/furpkg repo-install --root / --allow-live-root --name "$REPO" --pubkey /etc/furpkg/dev-pkg.pub --upgrade "$PKG"
     ;;
   remove)
     PKG="${2:-}"

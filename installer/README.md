@@ -1,6 +1,6 @@
 # Installer Subsystem (`installer/`)
 
-**Status:** Whole-disk CLI, graphical Qt/QML 4-step EN/RU wizard, Ventoy/USB ISO-file initramfs boot, and Dual-Boot alongside Windows (`--mode alongside` / `--mode use-partition`) LUKS2+Btrfs installations are verified end-to-end in QEMU (`7/7` Rust unit tests, `48/48` E2E checks).
+**Status:** Whole-disk CLI, graphical Qt/QML 4-step EN/RU wizard, Ventoy/USB ISO-file initramfs boot, and Dual-Boot alongside Windows (`--mode alongside` / `--mode use-partition`) LUKS2+Btrfs installations are verified end-to-end in QEMU (`7/7` Rust unit tests, `60/60` E2E checks).
 
 ## Architecture & Installation Modes
 
@@ -24,7 +24,7 @@ The [Qt frontend](ui/) (`furrbyte-installer-ui 0.2.0-5`) provides a 4-step guide
 ## Verification
 
 - Offline Rust unit suite: `7 passed; 0 failed` (`cargo test --lib --bins --offline`).
-- [`verify_ventoy_iso_boot.py`](../tests/boot/verify_ventoy_iso_boot.py) (**5/5 PASS**): boots the kernel and `initramfs` over emulated USB xHCI storage containing the raw `.iso` inside a GPT partition (no CD-ROM attached), verifies `exfat` + `ntfs3` module loading, `/run/furrbyte-usb` + `/run/furrbyte-live` (`326` packages) persistence, and Live Plasma 6 Wayland autologin.
-- [`verify_m8_m9_live_install.py`](../tests/boot/verify_m8_m9_live_install.py) (**16/16 PASS**): whole-disk CLI install, `list-disks` & Desktop shortcut, dual-console wrong-passphrase rejection, Btrfs subvols, bare-metal drivers/`linux-firmware`/Mesa/Wi-Fi/BlueZ/`efibootmgr`/Firefox `161.0.1`, live VPS 326-package TUF sync, and reboot persistence.
-- [`verify_m10_gui_polkit.py`](../tests/boot/verify_m10_gui_polkit.py) (**18/18 PASS**): Live ISO SDDM autologin directly into Plasma 6 Wayland, passwordless Live Software Center & GUI 4-step installer (`Ctrl+I` flow), detached encrypted boot enforcing SDDM password greeter & KDE Polkit admin password dialog (zero Live bypass files), Software Center panel pin, and live/installed Firefox `161.0.1` Wayland launches.
+- [`verify_ventoy_iso_boot.py`](../tests/boot/verify_ventoy_iso_boot.py) (**5/5 PASS**): boots the kernel and `initramfs` over emulated USB xHCI storage containing the raw `.iso` inside a GPT partition (no CD-ROM attached), verifies `exfat` + `ntfs3` module loading, `/run/furrbyte-usb` + `/run/furrbyte-live` (`339` packages) persistence, and Live Plasma 6 Wayland autologin.
+- [`verify_m8_m9_live_install.py`](../tests/boot/verify_m8_m9_live_install.py) (**27/27 PASS**): whole-disk CLI install, `list-disks` & Desktop shortcut, dual-console wrong-passphrase rejection, Btrfs subvols, bare-metal laptop/PC drivers/`linux-firmware`/Mesa/Wi-Fi/BlueZ/`efibootmgr`/Firefox `161.0.1`, live VPS 341-package TUF sync, and reboot persistence.
+- [`verify_m10_gui_polkit.py`](../tests/boot/verify_m10_gui_polkit.py) (**19/19 PASS**): Live ISO SDDM autologin directly into Plasma 6 Wayland, passwordless Live Software Center & GUI 4-step installer (`Ctrl+I` flow), detached encrypted boot enforcing SDDM password greeter & KDE Polkit admin password dialog (zero Live bypass files), laptop/PC drivers & daemons (`upowerd`, `power-profiles-daemon`, `udisksd`, PipeWire BlueZ5/V4L2, `sof-bin`, `alsa-ucm-conf`, `bluedevil`), live `apt`-style `furpkg update` / `upgrade --dry-run` / `search` / `install htop btop` (`341` TUF packages), and live/installed Firefox `161.0.1` Wayland launches.
 - [`verify_beta1_dualboot.py`](../tests/boot/verify_beta1_dualboot.py) (**9/9 PASS**): simulated Windows 11 GPT disk (`100 MiB` ESP + MSR + `4 GiB` `C:` + `25 GiB` mid-disk free gap + `512 MiB` WinRE at disk end), `--mode alongside` installation, NVRAM `Furrbyte Linux` boot, GRUB `Windows Boot Manager` check, and bit-for-bit preservation of Windows EFI and partition hashes.

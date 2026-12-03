@@ -4,15 +4,15 @@
 | --- | --- | --- | --- |
 | **M1** | **Bootstrap** | Independent minimal `x86_64` console Linux (cross-toolchain, base systemd rootfs, Linux kernel, GRUB UEFI, QEMU/OVMF login verification + M1 test audit) | **Complete — Implemented & Tested (M1.0–M1.6 + M1 Test Audit)** |
 | **M2** | **Build Infrastructure** | Automated recipe runner, chroot/namespace sandbox, build cache, Rust `1.93.1` target toolchain bootstrap, CI artifact builds | **Minimal Pipeline & Rust `1.93.1` Toolchain Implemented & Tested; Multi-Package DAG & CI Artifact Builders Planned** |
-| **M3** | **`furpkg`** | Native package manager, signed `.fur` format, package transactions | CLI and transaction tests pass |
-| **M4** | **Repository** | Native signed package repository (`furrepo`, TUF, Ed25519) | Development repository synchronization and root rotation tested |
+| **M3** | **`furpkg`** | Native package manager, signed `.fur` format, `apt`-style repo sync/upgrade/install | `11/11` Rust tests + CLI/repo transaction & ESP hook E2E pass |
+| **M4** | **Repository** | Native signed package repository (`furrepo`, TUF, Ed25519) | Live VPS TUF mirror `v48` (`341` packages), sync & root rotation tested |
 | **M5** | **Security Core** | Kernel hardening, AppArmor, firewall, LUKS2 | Alpha baseline tested |
 | **M6** | **Networking & Privacy** | NetworkManager, DNS, `Everyday` / `Privacy` / `Isolated` profiles | Connectivity and profile enforcement tested |
-| **M7** | **Desktop** | KDE Plasma 6, Wayland, Qt 6, SDDM, PipeWire | QEMU desktop and VMware Live login tested |
-| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer (whole-disk & dual-boot alongside Windows, 4-step EN/RU wizard, Ventoy initramfs) | Complete — `7/7` Rust unit tests, Ventoy USB (`5/5`), CLI (`16/16`), GUI Live Autologin/Polkit (`18/18`), and Dual-Boot (`9/9`) verified in QEMU |
-| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Complete — Deterministic Developer Beta 1 ISO with Live SDDM autologin & Ventoy USB ISO-file boot verified byte-reproducible (`722038f6...`, 326 `.fur` archives) |
+| **M7** | **Desktop** | KDE Plasma 6, Wayland, Qt 6, SDDM, PipeWire (BlueZ5 + V4L2), UPower, PPD, BlueDevil, UDisks2 | QEMU desktop, Software Center **Update System** & laptop daemons tested |
+| **M8** | **Installer** | UEFI + GPT + LUKS2 + Btrfs installer (whole-disk & dual-boot alongside Windows, 4-step EN/RU wizard, Ventoy initramfs) | Complete — `7/7` Rust unit tests, Ventoy USB (`5/5`), CLI+Plasma (`27/27`), GUI Live Autologin/Polkit/Laptop/APT-`furpkg` (`19/19`), and Dual-Boot (`9/9`) verified in QEMU |
+| **M9** | **Live ISO** | Bootable UEFI Live ISO environment | Complete — Deterministic Developer Beta 1 ISO with Live SDDM autologin & Ventoy USB ISO-file boot verified byte-reproducible (`819dea3a...`, `339` `.fur` archives) |
 | **M10** | **Alpha** | Integrated first Developer Alpha release | Complete (`RC2 Verified`, `76d8e15d...`, 309 packages, VPS TUF `v37`, SPDX-2.3) |
-| **Beta 1** | **Bare-Metal & Desktop** | Firefox `161.0.1`, `linux-firmware`, hardware Mesa/Wi-Fi/BlueZ drivers, dual-boot installer | **Verified in QEMU (`48/48 PASS`)** — Live ISO with autologin & Ventoy USB ISO boot (`722038f6...`, `5452 MiB`, 326 `.fur`), VPS TUF (`v47`), 4-step EN/RU wizard, dual-boot alongside Windows + Firefox Wayland tested in QEMU; physical PC verification & Secure Boot/TPM2/full CVE tracking remain open |
+| **Beta 1** | **Bare-Metal & Desktop** | Firefox `161.0.1`, full laptop/PC touchpad/power/BT/USB hardware pack, `apt`-style `furpkg` & Software Center updates, dual-boot installer | **Verified in QEMU (`60/60 PASS`)** — Live ISO with autologin & Ventoy USB ISO boot (`819dea3a...`, `5490 MiB`, `339` `.fur`), VPS TUF `v48` (`341` pkgs incl. `htop`/`btop`), kernel `6.18.66-3`, laptop stack (`upowerd`, `PPD`, `udisksd`, `bluedevil`, `sof-bin`, `alsa-ucm-conf`), 4-step EN/RU wizard & dual-boot; physical laptop verification & Secure Boot/TPM2/full CVE tracking remain open |
 
 ---
 

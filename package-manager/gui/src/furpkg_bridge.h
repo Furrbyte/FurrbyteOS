@@ -20,6 +20,8 @@ public:
     Q_INVOKABLE void refreshInstalled();
     Q_INVOKABLE QString verifyPackage(const QString &name);
     Q_INVOKABLE QString syncRepository(const QString &repoName);
+    Q_INVOKABLE QString checkUpdates(const QString &repoName);
+    Q_INVOKABLE QString upgradeSystem(const QString &repoName);
     Q_INVOKABLE QString installFromRepo(const QString &repoName, const QString &pkgName);
     Q_INVOKABLE QString removePackage(const QString &pkgName);
 
@@ -29,7 +31,7 @@ signals:
     void busyChanged();
 
 private:
-    QString runCommand(const QString &program, const QStringList &args, int *exitCode = nullptr);
+    QString runCommand(const QString &program, const QStringList &args, int *exitCode = nullptr, int timeoutMs = 120000);
     void setStatus(const QString &status);
 
     QVariantList m_installed;

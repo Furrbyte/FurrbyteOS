@@ -278,7 +278,7 @@ def main() -> int:
 
             rc_bm, out_bm = sess2.run_cmd(
                 "kver=\"$(uname -r)\" && "
-                "for m in amdgpu i915 nouveau iwlwifi rtw89_pci btusb snd-hda-codec-alc269 hid-multitouch r8169; do "
+                "for m in amdgpu i915 nouveau iwlwifi rtw89_pci btusb snd-hda-codec-alc269 hid-multitouch hid-asus hid-elan i2c-hid-acpi elan_i2c rmi_core asus-nb-wmi uvcvideo r8169; do "
                 "  modinfo -k \"$kver\" -n \"$m\" >/dev/null || exit 1; "
                 "done && "
                 "test -d /usr/lib/firmware/amdgpu && ls /usr/lib/firmware/iwlwifi-* >/dev/null && "
@@ -308,8 +308,8 @@ def main() -> int:
             )
             record(
                 "m8-installed-net-and-vps-tuf",
-                rc_net == 0 and "packages=326" in out_net and "INSTALLED_NET_TUF_OK=1" in out_net,
-                "Installed OS synced 326-package live VPS TUF repo and verified TUF repo-install of bc",
+                rc_net == 0 and "packages=341" in out_net and "INSTALLED_NET_TUF_OK=1" in out_net,
+                "Installed OS synced 341-package live VPS TUF repo and verified TUF repo-install of bc",
             )
 
             # Reboot persistence test: reboot -> re-unlock LUKS2 -> login -> poweroff

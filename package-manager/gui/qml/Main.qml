@@ -26,9 +26,14 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                 }
                 Button {
-                    text: "Sync Dev Repo"
+                    text: "Check Updates"
                     enabled: !furpkgBridge.busy
-                    onClicked: furpkgBridge.syncRepository("dev")
+                    onClicked: furpkgBridge.checkUpdates("dev")
+                }
+                Button {
+                    text: "Update System"
+                    enabled: !furpkgBridge.busy
+                    onClicked: furpkgBridge.upgradeSystem("dev")
                 }
                 Button {
                     text: "Refresh"
@@ -42,7 +47,7 @@ Kirigami.ApplicationWindow {
                 spacing: 8
                 TextField {
                     id: installPkgField
-                    placeholderText: "Package name from dev repo..."
+                    placeholderText: "Package name from dev repo (e.g. htop, btop)..."
                     Layout.fillWidth: true
                 }
                 Button {
