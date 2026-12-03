@@ -82,5 +82,10 @@
 Developer Beta 1 QEMU verification (**60/60 PASS**) and local ISO/USB release packaging (`furrbyte-developer-beta1-x86_64.iso`) are complete. Remaining work:
 
 1. Validate **physical bare-metal UEFI boot, touchpads, Wi-Fi/BT/audio, and Windows 11 dual-boot** across target laptops and desktops.
-2. Expand security auditing from focused upstream findings to automated full-catalog CVE tracking across all `339`/`341` SPDX-2.3 / TUF packages.
+2. Expand security auditing from focused upstream findings to automated CVE tracking for the ISO and the development repository.
 3. Implement UEFI Secure Boot key enrollment, signed UKI/kernel verification, optional TPM2 LUKS2 binding, and automated Stage 1–4 clean bootstrap verification.
+
+## Development Repository Expansion
+
+- On 2026-12-03, the HTTPS development repository advanced from TUF v61 (369 packages) to v62 (377 packages). The new native packages are `jq`, `tmux`, `pciutils`, `usbutils`, `libevent`, and `libusb`. The two signed tool groups install their members through the existing dependency resolver. See the [package catalog](../../packages/README.md).
+- Both groups installed into a disposable Furrbyte root over TUF. The test launched `jq`, `tmux`, `htop`, `lspci`, and `lsusb`. After publication, a separate HTTPS client synchronized v62 and all eight new artifact hashes matched the signed index.
