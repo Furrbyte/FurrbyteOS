@@ -12,7 +12,7 @@ use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use crate::progress;
@@ -841,8 +841,19 @@ pub fn repo_client_sync(
     let _sdir = ensure_initialized_root(root, allow_live_root)?;
     let _lock = RootLock::acquire(root, allow_live_root)?;
     let rdir = client_repo_dir(root, repo_name)?;
-    let cfg: ClientRepoConfig = toml::from_str(&fs::read_to_string(rdir.join("repo.toml"))?)
+    let mut cfg: ClientRepoConfig = toml::from_str(&fs::read_to_string(rdir.join("repo.toml"))?)
         .map_err(|e| FurError::RepoError(format!("repository '{repo_name}' not configured: {e}")))?;
+    let is_live_slash = fs::canonicalize(root)
+        .map(|p| p == Path::new("/"))
+        .unwrap_or(false);
+    if is_live_slash && repo_name == "dev" && cfg.url == "http://2.27.106.95:8080" {
+        if let Ok(raw_toml) = fs::read_to_string(rdir.join("repo.toml")) {
+            let migrated = raw_toml.replace("http://2.27.106.95:8080", "https://repo.furrbyte.org");
+            if atomic_write_bytes(&rdir.join("repo.toml"), migrated.as_bytes()).is_ok() {
+                cfg.url = "https://repo.furrbyte.org".to_string();
+            }
+        }
+    }
     let trusted_root_bytes = fs::read(rdir.join("root.json"))?;
 
     let prev_ts_ver = read_optional_version::<TimestampMetadata>(&rdir.join("timestamp.json"));
@@ -1184,11 +1195,47 @@ fn discover_newest_kernel_release(boot_dir: &Path) -> Option<String> {
     candidates.pop().map(|(_, rel)| rel)
 }
 
+fn copy_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
+    let tmp = dst.with_extension("img.furpkg-tmp");
+    let res = (|| -> io::Result<()> {
+        fs::copy(src, &tmp)?;
+        File::open(&tmp)?.sync_all()?;
+        fs::rename(&tmp, dst)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
 fn sync_esp_kernel_if_present(krel: &str, hooks: &mut Vec<String>) {
     let src = PathBuf::from(format!("/boot/vmlinuz-{krel}"));
     if !src.is_file() {
         return;
     }
+    let pkg_initrd = PathBuf::from(format!("/usr/lib/furrbyte/initramfs-{krel}.img"));
+    let boot_initrd = PathBuf::from(format!("/boot/initramfs-{krel}.img"));
+    let initrd_src = if pkg_initrd.is_file() {
+        if Path::new("/boot").is_dir() {
+            let needs_sync = !boot_initrd.is_file()
+                || sha256_file(&pkg_initrd).ok() != sha256_file(&boot_initrd).ok();
+            if needs_sync {
+                match copy_file_atomic(&pkg_initrd, &boot_initrd) {
+                    Ok(()) => hooks.push(format!("boot-initramfs-sync:{}", boot_initrd.display())),
+                    Err(e) => {
+                        hooks.push(format!("boot-initramfs-sync:{}:warn({e})", boot_initrd.display()))
+                    }
+                }
+            }
+        }
+        Some(pkg_initrd)
+    } else if boot_initrd.is_file() {
+        Some(boot_initrd)
+    } else {
+        None
+    };
+
     for dir_str in ["/boot/efi/boot", "/boot/efi/EFI/furrbyte"] {
         let dir = Path::new(dir_str);
         if !dir.is_dir() {
@@ -1209,18 +1256,17 @@ fn sync_esp_kernel_if_present(krel: &str, hooks: &mut Vec<String>) {
             continue;
         }
         let dst = dir.join(format!("vmlinuz-{krel}"));
-        match fs::copy(&src, &dst).and_then(|_| File::open(&dst).and_then(|f| f.sync_all())) {
+        match copy_file_atomic(&src, &dst) {
             Ok(()) => hooks.push(format!("esp-kernel-sync:{}", dst.display())),
             Err(e) => hooks.push(format!("esp-kernel-sync:{}:warn({e})", dst.display())),
         }
-        let initrd_src = PathBuf::from(format!("/boot/initramfs-{krel}.img"));
-        if initrd_src.is_file() {
+        if let Some(ref isrc) = initrd_src {
             let initrd_dst = dir.join(format!("initramfs-{krel}.img"));
-            match fs::copy(&initrd_src, &initrd_dst)
-                .and_then(|_| File::open(&initrd_dst).and_then(|f| f.sync_all()))
-            {
+            match copy_file_atomic(isrc, &initrd_dst) {
                 Ok(()) => hooks.push(format!("esp-initramfs-sync:{}", initrd_dst.display())),
-                Err(e) => hooks.push(format!("esp-initramfs-sync:{}:warn({e})", initrd_dst.display())),
+                Err(e) => {
+                    hooks.push(format!("esp-initramfs-sync:{}:warn({e})", initrd_dst.display()))
+                }
             }
         }
     }
@@ -1259,8 +1305,8 @@ pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> Vec
             "furrbyte-linux-kernel" | "nvidia-open" | "nvidia"
         )
     });
-    if touched_kernel_modules {
-        if let Some(krel) = discover_newest_kernel_release(Path::new("/boot")) {
+    if let Some(krel) = discover_newest_kernel_release(Path::new("/boot")) {
+        if touched_kernel_modules {
             let label = format!("depmod:{krel}");
             run_hook_cmd(
                 &label,
@@ -1268,9 +1314,14 @@ pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> Vec
                 &["-a", &krel],
                 &mut hooks,
             );
-            if ops.iter().any(|o| o.package_name == "furrbyte-linux-kernel") {
-                sync_esp_kernel_if_present(&krel, &mut hooks);
-            }
+        }
+        let pkg_initrd = PathBuf::from(format!("/usr/lib/furrbyte/initramfs-{krel}.img"));
+        let boot_initrd = PathBuf::from(format!("/boot/initramfs-{krel}.img"));
+        let initrd_differs = pkg_initrd.is_file()
+            && (!boot_initrd.is_file()
+                || sha256_file(&pkg_initrd).ok() != sha256_file(&boot_initrd).ok());
+        if ops.iter().any(|o| o.package_name == "furrbyte-linux-kernel") || initrd_differs {
+            sync_esp_kernel_if_present(&krel, &mut hooks);
         }
     }
 

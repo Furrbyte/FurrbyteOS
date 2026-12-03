@@ -649,7 +649,7 @@ fn run() -> Result<(), String> {
                             );
                         }
                         println!(
-                            "Run 'run0 furpkg upgrade' to install available updates ({} uninstalled packages also in repo).",
+                            "Run 'sudo furpkg upgrade' to install available updates ({} uninstalled packages also in repo).",
                             rep.new_in_repo.len()
                         );
                     }
@@ -758,7 +758,7 @@ fn run() -> Result<(), String> {
             let (root_path, eff_live, _) = resolve_root(root, allow_live_root);
             let repo_name = resolve_repo_name(&root_path, repo.as_deref(), eff_live)?;
             let hits = repo_client_search(&root_path, &repo_name, query.as_deref(), eff_live)
-                .map_err(|e| format!("{e} (try running 'run0 furpkg update' first)"))?;
+                .map_err(|e| format!("{e} (try running 'sudo furpkg update' first)"))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&hits).unwrap());
             } else if hits.is_empty() {
@@ -986,7 +986,7 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("ERROR: {msg}");
             if msg.contains("Permission denied") {
-                eprintln!("HINT: Run with root privileges, e.g. 'run0 furpkg ...'");
+                eprintln!("HINT: Run with root privileges, e.g. 'sudo furpkg ...'");
             }
             ExitCode::from(2)
         }
