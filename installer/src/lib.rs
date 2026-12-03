@@ -469,23 +469,255 @@ fn partition_mountpoints(part_path: &str, proc_mounts_path: &Path) -> Vec<String
     out
 }
 
-fn read_blkid_kv(dev_node: &str) -> (String, String, String) {
-    let Ok(out) = run_cmd("blkid", &["-o", "export", dev_node], None) else {
-        return (String::new(), String::new(), String::new());
+fn read_udev_kv(dev_node: &str) -> (String, String, String, String, String) {
+    let Ok(out) = run_cmd("udevadm", &["info", "--query=property", "--name", dev_node], None) else {
+        return (String::new(), String::new(), String::new(), String::new(), String::new());
     };
     let mut fstype = String::new();
     let mut label = String::new();
     let mut uuid = String::new();
+    let mut part_type = String::new();
+    let mut part_name = String::new();
     for line in out.lines() {
-        if let Some(v) = line.strip_prefix("TYPE=") {
+        if let Some(v) = line.strip_prefix("ID_FS_TYPE=") {
             fstype = v.trim().to_string();
-        } else if let Some(v) = line.strip_prefix("LABEL=") {
+        } else if let Some(v) = line.strip_prefix("ID_FS_LABEL=") {
             label = v.trim().to_string();
-        } else if let Some(v) = line.strip_prefix("UUID=") {
+        } else if let Some(v) = line.strip_prefix("ID_FS_UUID=") {
             uuid = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("ID_PART_ENTRY_TYPE=") {
+            part_type = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("ID_PART_ENTRY_NAME=") {
+            part_name = v.trim().to_string();
         }
     }
+    (fstype, label, uuid, part_type, part_name)
+}
+
+fn read_blkid_kv(dev_node: &str) -> (String, String, String) {
+    if let Ok(out) = run_cmd("blkid", &["-o", "export", dev_node], None) {
+        let mut fstype = String::new();
+        let mut label = String::new();
+        let mut uuid = String::new();
+        for line in out.lines() {
+            if let Some(v) = line.strip_prefix("TYPE=") {
+                fstype = v.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("LABEL=") {
+                label = v.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("UUID=") {
+                uuid = v.trim().to_string();
+            }
+        }
+        if !fstype.is_empty() || !label.is_empty() || !uuid.is_empty() {
+            return (fstype, label, uuid);
+        }
+    }
+    let (fstype, label, uuid, _, _) = read_udev_kv(dev_node);
     (fstype, label, uuid)
+}
+
+fn json_as_u64(val: Option<&serde_json::Value>) -> Option<u64> {
+    let v = val?;
+    v.as_u64()
+        .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+}
+
+fn read_sysfs_u64(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()
+}
+
+fn empty_disk_inspection(info: BlockDeviceInfo) -> DiskInspection {
+    DiskInspection {
+        device: info.path,
+        serial: info.serial,
+        size_bytes: info.size_bytes,
+        label: "none".to_string(),
+        sector_size: 512,
+        first_lba: 0,
+        last_lba: 0,
+        partitions: Vec::new(),
+        largest_free_start_sector: 0,
+        largest_free_end_sector: 0,
+        largest_free_bytes: 0,
+        detected_esp: None,
+        windows_detected: false,
+    }
+}
+
+/// Parse `lsblk --json --bytes --paths -o NAME,TYPE,START,SIZE,PTTYPE,PARTTYPE,PARTLABEL,FSTYPE,LABEL,UUID,LOG-SEC`
+/// so read-only disk inspection works cleanly as an unprivileged user (reading sysfs + udev DB without opening raw block devices).
+pub fn parse_lsblk_inspection(
+    raw_json: &str,
+    info: &BlockDeviceInfo,
+    sys_block_root: &Path,
+    proc_mounts_path: &Path,
+    allow_udev_probe: bool,
+) -> Result<DiskInspection> {
+    let parsed: serde_json::Value = serde_json::from_str(raw_json).map_err(|e| {
+        InstallerError::Validation(format!("invalid lsblk --json output for {}: {e}", info.path))
+    })?;
+    let Some(devs) = parsed.get("blockdevices").and_then(|v| v.as_array()) else {
+        return Ok(empty_disk_inspection(info.clone()));
+    };
+    let disk = devs
+        .iter()
+        .find(|d| d.get("name").and_then(|v| v.as_str()) == Some(info.path.as_str()))
+        .or_else(|| devs.first());
+    let Some(disk) = disk else {
+        return Ok(empty_disk_inspection(info.clone()));
+    };
+
+    let sector_size = json_as_u64(disk.get("log-sec")).unwrap_or(512).max(512);
+    let scale = (sector_size / 512).max(1);
+    let children = disk
+        .get("children")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut label = disk
+        .get("pttype")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if label.is_empty() {
+        let has_guid_parttype = children.iter().any(|c| {
+            c.get("parttype")
+                .and_then(|v| v.as_str())
+                .map(|s| s.len() >= 32 && s.contains('-'))
+                .unwrap_or(false)
+        });
+        if has_guid_parttype {
+            label = "gpt".to_string();
+        } else if !children.is_empty() {
+            label = "dos".to_string();
+        } else {
+            label = "none".to_string();
+        }
+    }
+
+    let disk_size_bytes = json_as_u64(disk.get("size"))
+        .filter(|s| *s > 0)
+        .unwrap_or(info.size_bytes);
+    let total_sectors = disk_size_bytes / sector_size;
+    let (first_lba, last_lba) = if label.eq_ignore_ascii_case("gpt") {
+        (34u64, total_sectors.saturating_sub(34))
+    } else if label.eq_ignore_ascii_case("dos") {
+        (2048u64, total_sectors.saturating_sub(1))
+    } else {
+        (0u64, 0u64)
+    };
+
+    let mut partitions = Vec::new();
+    let mut raw_spans = Vec::new();
+    let mut detected_esp = None;
+    let mut windows_detected = false;
+
+    for (idx, p) in children.iter().enumerate() {
+        let p_type_kind = p.get("type").and_then(|v| v.as_str()).unwrap_or("part");
+        if !p_type_kind.eq_ignore_ascii_case("part") {
+            continue;
+        }
+        let p_path = p.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if p_path.is_empty() {
+            continue;
+        }
+        let p_kname = p_path.strip_prefix("/dev/").unwrap_or(&p_path);
+        let sys_part = sys_block_root.join(&info.kernel_name).join(p_kname);
+
+        let start_512 = json_as_u64(p.get("start"))
+            .or_else(|| read_sysfs_u64(&sys_part.join("start")))
+            .unwrap_or(0);
+        let start_sector = start_512 / scale;
+        let size_bytes = json_as_u64(p.get("size"))
+            .or_else(|| read_sysfs_u64(&sys_part.join("size")).map(|s| s.saturating_mul(512)))
+            .unwrap_or(0);
+        let size_sectors = size_bytes / sector_size;
+
+        let mut part_type = p.get("parttype").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let mut name = p.get("partlabel").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let mut fstype = p.get("fstype").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let mut fs_label = p.get("label").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let mut uuid = p.get("uuid").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+
+        if allow_udev_probe && (fstype.is_empty() || part_type.is_empty()) {
+            let (u_fs, u_lbl, u_uuid, u_ptype, u_pname) = read_udev_kv(&p_path);
+            if fstype.is_empty() { fstype = u_fs; }
+            if fs_label.is_empty() { fs_label = u_lbl; }
+            if uuid.is_empty() { uuid = u_uuid; }
+            if part_type.is_empty() { part_type = u_ptype; }
+            if name.is_empty() { name = u_pname; }
+        }
+
+        if label == "dos" && part_type.len() >= 32 && part_type.contains('-') {
+            label = "gpt".to_string();
+        }
+
+        let number = split_partition_path(&p_path).map(|(_, n)| n).unwrap_or((idx + 1) as u32);
+        let (is_esp, is_protected_os) = is_protected_partition_type(&part_type);
+        let mounted = !partition_mountpoints(&p_path, proc_mounts_path).is_empty();
+
+        if detected_esp.is_none() && is_esp && fstype.eq_ignore_ascii_case("vfat") {
+            detected_esp = Some(p_path.clone());
+        }
+        if fstype.eq_ignore_ascii_case("ntfs")
+            || fstype.eq_ignore_ascii_case("BitLocker")
+            || part_type.eq_ignore_ascii_case(GPT_MSR_GUID)
+            || part_type.eq_ignore_ascii_case(GPT_WINRE_GUID)
+        {
+            windows_detected = true;
+        }
+        raw_spans.push((start_sector, size_sectors));
+        partitions.push(PartitionInfo {
+            path: p_path,
+            number,
+            start_sector,
+            size_sectors,
+            size_bytes,
+            part_type,
+            name,
+            fstype,
+            label: fs_label,
+            uuid,
+            is_esp,
+            is_protected_os,
+            mounted,
+        });
+    }
+
+    let (first_lba, last_lba) = if label.eq_ignore_ascii_case("gpt") {
+        (34u64, total_sectors.saturating_sub(34))
+    } else {
+        (first_lba, last_lba)
+    };
+
+    let (free_start, free_end, free_bytes) = if label.eq_ignore_ascii_case("gpt") {
+        if let Some((s, e)) = find_largest_free_gap(first_lba, last_lba, &raw_spans, sector_size) {
+            (s, e, (e - s + 1).saturating_mul(sector_size))
+        } else {
+            (0, 0, 0)
+        }
+    } else {
+        (0, 0, 0)
+    };
+
+    Ok(DiskInspection {
+        device: info.path.clone(),
+        serial: info.serial.clone(),
+        size_bytes: disk_size_bytes,
+        label,
+        sector_size,
+        first_lba,
+        last_lba,
+        partitions,
+        largest_free_start_sector: free_start,
+        largest_free_end_sector: free_end,
+        largest_free_bytes: free_bytes,
+        detected_esp,
+        windows_detected,
+    })
 }
 
 /// Inspect a block device partition table, filesystems, Windows markers, and unallocated space (read-only).
@@ -496,21 +728,23 @@ pub fn inspect_disk(
 ) -> Result<DiskInspection> {
     let info = probe_block_device(dev_path, sys_block_root, proc_mounts_path)?;
     let Ok(raw_json) = run_cmd("sfdisk", &["-J", dev_path], None) else {
-        return Ok(DiskInspection {
-            device: info.path,
-            serial: info.serial,
-            size_bytes: info.size_bytes,
-            label: "none".to_string(),
-            sector_size: 512,
-            first_lba: 0,
-            last_lba: 0,
-            partitions: Vec::new(),
-            largest_free_start_sector: 0,
-            largest_free_end_sector: 0,
-            largest_free_bytes: 0,
-            detected_esp: None,
-            windows_detected: false,
-        });
+        if let Ok(raw_lsblk) = run_cmd(
+            "lsblk",
+            &[
+                "--json",
+                "--bytes",
+                "--paths",
+                "-o",
+                "NAME,TYPE,START,SIZE,PTTYPE,PARTTYPE,PARTLABEL,FSTYPE,LABEL,UUID,LOG-SEC",
+                dev_path,
+            ],
+            None,
+        ) {
+            if let Ok(ins) = parse_lsblk_inspection(&raw_lsblk, &info, sys_block_root, proc_mounts_path, true) {
+                return Ok(ins);
+            }
+        }
+        return Ok(empty_disk_inspection(info));
     };
 
     let parsed: serde_json::Value = serde_json::from_str(&raw_json).map_err(|e| {
@@ -546,6 +780,7 @@ pub fn inspect_disk(
                 detected_esp = Some(p_path.clone());
             }
             if fstype.eq_ignore_ascii_case("ntfs")
+                || fstype.eq_ignore_ascii_case("BitLocker")
                 || part_type.eq_ignore_ascii_case(GPT_MSR_GUID)
                 || part_type.eq_ignore_ascii_case(GPT_WINRE_GUID)
             {
@@ -1298,7 +1533,7 @@ pub fn execute_install(
         let pkgs = discover_fur_packages(&req.packages_dir)?;
         emit_progress(45, &format!("Installing {} signed .fur packages...", pkgs.len()));
         run_cmd("furpkg", &["init", "--root", target_mnt.to_str().unwrap()], None)?;
-        let priv_prefixes = ["dbus-", "shadow-", "util-linux-", "polkit-", "linux-pam-"];
+        let priv_prefixes = ["dbus-", "shadow-", "util-linux-", "polkit-", "linux-pam-", "sudo-"];
         let mut normal_pkgs: Vec<&PathBuf> = Vec::new();
         let mut priv_pkgs: Vec<&PathBuf> = Vec::new();
         for p in &pkgs {
@@ -1368,8 +1603,21 @@ pub fn execute_install(
         }
         // Empty machine-id so installed OS generates unique identity on first boot
         fs::write(target_mnt.join("etc/machine-id"), "")?;
-        // Apply requested primary user (add to desktop/hardware groups) and passwords
+        // Apply requested primary user (add to desktop/hardware groups) and passwords.
+        // Remove the pre-baked Live demo account `furuser` whenever the user chooses a custom username
+        // so the installed system contains only their account (assigned UID 1000 cleanly).
         let root_str = target_mnt.to_str().unwrap();
+        let _ = fs::create_dir_all(target_mnt.join("etc/skel"));
+        if req.username != "furuser"
+            && run_cmd("chroot", &[root_str, "/usr/bin/getent", "passwd", "furuser"], None).is_ok()
+        {
+            let _ = run_cmd("chroot", &[root_str, "/usr/sbin/userdel", "-r", "furuser"], None);
+            let _ = run_cmd("chroot", &[root_str, "/usr/sbin/groupdel", "furuser"], None);
+            let live_home = target_mnt.join("home/furuser");
+            if live_home.exists() {
+                let _ = fs::remove_dir_all(&live_home);
+            }
+        }
         if run_cmd("chroot", &[root_str, "/usr/bin/getent", "passwd", &req.username], None).is_err() {
             run_cmd(
                 "chroot",
@@ -1383,11 +1631,11 @@ pub fn execute_install(
             }
         }
         let pw_payload = format!("root:{}\n{}:{}\n", req.root_password, req.username, req.user_password);
-        let _ = run_cmd(
+        run_cmd(
             "chroot",
             &[root_str, "/usr/sbin/chpasswd"],
             Some(pw_payload.as_bytes()),
-        );
+        )?;
 
         // Install public verification trust anchors (zero private keys) into installed /etc/furpkg
         let target_furpkg_etc = target_mnt.join("etc/furpkg");
@@ -1939,5 +2187,99 @@ mod tests {
 
         req.root_partition = Some(linux_part.path.clone());
         assert!(validate_dualboot_layout(&ins, &req, &esp).is_ok());
+    }
+
+    #[test]
+    fn parse_lsblk_fallback_detects_nvme_windows_and_70gb_free_space() {
+        let td = tempdir().unwrap();
+        let disk_bytes: u64 = 512_110_190_592; // 476.9 GiB WD PC SN740 512GB NVMe
+        let (sys, mnt) = make_fake_sysfs(td.path(), "nvme0n1", "WD-SN740-TEST", disk_bytes, "");
+        let info = probe_block_device("/dev/nvme0n1", &sys, &mnt).unwrap();
+
+        // Exact layout: p1 100M ESP, p2 16M MSR, p3 405.7G NTFS C:, ~70.0 GiB free gap, p4 1.1G WinRE at end
+        let lsblk_json = r#"{
+            "blockdevices": [
+                {
+                    "name": "/dev/nvme0n1",
+                    "type": "disk",
+                    "start": null,
+                    "size": 512110190592,
+                    "pttype": "gpt",
+                    "parttype": null,
+                    "partlabel": null,
+                    "fstype": null,
+                    "label": null,
+                    "uuid": null,
+                    "log-sec": 512,
+                    "children": [
+                        {
+                            "name": "/dev/nvme0n1p1",
+                            "type": "part",
+                            "start": 2048,
+                            "size": 104857600,
+                            "pttype": "gpt",
+                            "parttype": "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
+                            "partlabel": "EFI system partition",
+                            "fstype": "vfat",
+                            "label": "SYSTEM",
+                            "uuid": "ABCD-1234",
+                            "log-sec": 512
+                        },
+                        {
+                            "name": "/dev/nvme0n1p2",
+                            "type": "part",
+                            "start": 206848,
+                            "size": 16777216,
+                            "pttype": "gpt",
+                            "parttype": "e3c9e316-0b5c-4db8-817d-f92df00215ae",
+                            "partlabel": "Microsoft reserved partition",
+                            "fstype": null,
+                            "label": null,
+                            "uuid": null,
+                            "log-sec": 512
+                        },
+                        {
+                            "name": "/dev/nvme0n1p3",
+                            "type": "part",
+                            "start": 239616,
+                            "size": 435616972800,
+                            "pttype": "gpt",
+                            "parttype": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7",
+                            "partlabel": "Basic data partition",
+                            "fstype": "ntfs",
+                            "label": "Windows",
+                            "uuid": "1122334455667788",
+                            "log-sec": 512
+                        },
+                        {
+                            "name": "/dev/nvme0n1p4",
+                            "type": "part",
+                            "start": 997904384,
+                            "size": 1181116006,
+                            "pttype": "gpt",
+                            "parttype": "de94bba4-06d1-4d40-a16a-bfd50179d6ac",
+                            "partlabel": "Basic data partition",
+                            "fstype": "ntfs",
+                            "label": "Recovery",
+                            "uuid": "9988776655443322",
+                            "log-sec": 512
+                        }
+                    ]
+                }
+            ]
+        }"#;
+
+        let ins = parse_lsblk_inspection(lsblk_json, &info, &sys, &mnt, false).unwrap();
+        assert_eq!(ins.label, "gpt");
+        assert_eq!(ins.partitions.len(), 4);
+        assert_eq!(ins.detected_esp.as_deref(), Some("/dev/nvme0n1p1"));
+        assert!(ins.windows_detected);
+        assert!(ins.partitions[0].is_esp);
+        assert!(ins.partitions[1].is_protected_os);
+        assert!(ins.partitions[3].is_protected_os);
+        let free_gib = ins.largest_free_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        assert!(free_gib > 69.0 && free_gib < 71.0, "expected ~70 GiB free, got {free_gib:.2} GiB");
+        assert_eq!(partition_path("/dev/nvme0n1", 5), "/dev/nvme0n1p5");
+        assert_eq!(partition_path("/dev/nvme0n1", 6), "/dev/nvme0n1p6");
     }
 }

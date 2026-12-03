@@ -165,6 +165,31 @@ def main() -> int:
                     ins_ok = False
             record("dualboot-inspect-disk-detects-windows-esp-gap", ins_ok, "inspect-disk detected GPT, Windows, 100M ESP /dev/vda1, protected WinRE /dev/vda4, and >20 GiB free gap")
 
+            # Unprivileged furuser inspect-disk + alongside plan check (matches GUI InstallerBridge running as furuser)
+            rc_uins, out_uins = sess.run_cmd("su -s /bin/sh furuser -c 'furrbyte-installer inspect-disk --device /dev/vda'")
+            uins_ok = False
+            if rc_uins == 0:
+                try:
+                    uins_doc = json.loads(out_uins[out_uins.find("{") : out_uins.rfind("}") + 1])
+                    uins_ok = (
+                        uins_doc.get("label") == "gpt"
+                        and uins_doc.get("windows_detected") is True
+                        and uins_doc.get("detected_esp") == "/dev/vda1"
+                        and len(uins_doc.get("partitions", [])) == 4
+                        and uins_doc.get("largest_free_bytes", 0) >= 20 * 1024 * 1024 * 1024
+                        and any(p["path"] == "/dev/vda4" and p["is_protected_os"] for p in uins_doc.get("partitions", []))
+                    )
+                except Exception:
+                    uins_ok = False
+            record("dualboot-unprivileged-furuser-inspect-disk", uins_ok, "Unprivileged furuser inspect-disk detected GPT, Windows, 100M ESP, 4 partitions, and >20 GiB free gap via lsblk/udev")
+
+            rc_uplan, _ = sess.run_cmd(
+                f"su -s /bin/sh furuser -c \"furrbyte-installer plan --target-device /dev/vda --expect-serial {target_serial} "
+                f"--expect-size-bytes {disk_bytes} --mode alongside --esp-partition /dev/vda1 "
+                f"--luks-passphrase '{luks_pass}' --packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub\""
+            )
+            record("dualboot-unprivileged-furuser-plan-alongside", rc_uplan == 0, "Unprivileged furuser validated alongside dual-boot plan with zero root privileges")
+
             # Protected OS partition guard check
             rc_prot, _ = sess.run_cmd(
                 f"furrbyte-installer plan --target-device /dev/vda --expect-serial {target_serial} "
@@ -174,11 +199,11 @@ def main() -> int:
             )
             record("dualboot-refuses-protected-winre-partition", rc_prot != 0, "Fail-closed guard refused protected Windows Recovery partition /dev/vda4")
 
-            # Safe Alongside installation into unallocated middle gap
+            # Safe Alongside installation into unallocated middle gap (using custom username `alex` to verify live `furuser` cleanup)
             rc_db, out_db = sess.run_cmd(
                 f"furrbyte-installer install --mode alongside --esp-partition /dev/vda1 "
                 f"--confirm-destructive-format --target-device /dev/vda --expect-serial {target_serial} "
-                f"--expect-size-bytes {disk_bytes} --hostname furrbyte-dual --username furuser "
+                f"--expect-size-bytes {disk_bytes} --hostname furrbyte-dual --username alex "
                 f"--luks-passphrase '{luks_pass}' --packages-dir /run/furrbyte-live/packages "
                 f"--pubkey /etc/furpkg/dev-pkg.pub --initramfs /run/furrbyte-live/live/initramfs.img "
                 f"--report-out /tmp/dualboot-report.json",
@@ -259,6 +284,17 @@ def main() -> int:
                 "echo DUALBOOT_OS_VERIFIED=1"
             )
             record("dualboot-mounts-and-windows-efi-intact", rc_ver == 0 and "DUALBOOT_OS_VERIFIED=1" in out_ver, "Verified /boot ext4, shared ESP /dev/vda1, LUKS2+Btrfs subvols, 0 failed units, and Windows EFI intact after reboot")
+
+            rc_usr, out_usr = sess2.run_cmd(
+                "test \"$(id -u alex)\" = 1000 && "
+                "id -nG alex | grep -qw wheel && "
+                "! getent passwd furuser >/dev/null 2>&1 && "
+                "! test -e /home/furuser && "
+                "test -u /usr/bin/sudo && "
+                "sudo -l -U alex | grep -q '(ALL : ALL) ALL' && "
+                "echo CUSTOM_USER_AND_SUDO_OK=1"
+            )
+            record("dualboot-custom-user-cleanup-and-sudo", rc_usr == 0 and "CUSTOM_USER_AND_SUDO_OK=1" in out_usr, "Verified custom user `alex` has UID 1000 + wheel, live `furuser` removed, and real setuid `sudo` allows %wheel")
 
             sess2.send_line("systemctl poweroff; exit")
             deadline = time.monotonic() + 45.0

@@ -24,6 +24,7 @@ pub const PRIVILEGED_PACKAGE_ALLOWLIST: &[&str] = &[
     "util-linux",
     "polkit",
     "linux-pam",
+    "sudo",
 ];
 const MAX_HTTP_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
 const MAX_ROOT_ROTATIONS: u64 = 64;

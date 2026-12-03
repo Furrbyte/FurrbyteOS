@@ -308,8 +308,8 @@ def main() -> int:
             )
             record(
                 "m8-installed-net-and-vps-tuf",
-                rc_net == 0 and "packages=341" in out_net and "INSTALLED_NET_TUF_OK=1" in out_net,
-                "Installed OS synced 341-package live VPS TUF repo and verified TUF repo-install of bc",
+                rc_net == 0 and "packages=343" in out_net and "INSTALLED_NET_TUF_OK=1" in out_net,
+                "Installed OS synced 343-package live VPS TUF repo and verified TUF repo-install of bc",
             )
 
             # Reboot persistence test: reboot -> re-unlock LUKS2 -> login -> poweroff

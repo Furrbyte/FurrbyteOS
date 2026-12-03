@@ -119,6 +119,16 @@ ApplicationWindow {
             }
             diskCombo.currentIndex = chosen;
             applyDiskRow(rows[chosen]);
+        } else {
+            for (var k = 0; k < rows.length; k++) {
+                if (rows[k].path === selectedDevice) {
+                    diskCombo.currentIndex = k;
+                    applyDiskRow(rows[k]);
+                    return;
+                }
+            }
+            diskCombo.currentIndex = 0;
+            applyDiskRow(rows[0]);
         }
     }
 

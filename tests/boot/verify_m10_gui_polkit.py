@@ -6,7 +6,7 @@
 3. Verify `furrbyte-pkg-gui` / `furrbyte-pkg-helper` operations (`verify-installed`, `repo-sync`,
    `remove` + `repo-install`) and live Firefox 161.0.1 Wayland on the autologged-in desktop.
 4. Launch `furrbyte-installer-ui` on Wayland, trigger format confirmation -> passwordless Live install
-   of GPT+ESP+LUKS2+Btrfs + all 339 `.fur` packages.
+   of GPT+ESP+LUKS2+Btrfs + all 340 `.fur` packages.
 5. Detach ISO, boot installed LUKS2+Btrfs disk, unlock passphrase, verify all Live bypasses are absent
    and installed SDDM password greeter + KDE Polkit admin password dialog are strictly enforced, plus
    KDE Plasma desktop, installed Firefox 161.0.1, `6.18.66` kernel, `OpenSSL 3.6.5`, and `curl 8.23.0`.
@@ -333,14 +333,14 @@ def main() -> int:
                 run_in_user_session(sess, "m10-pk-repo", ["/bin/sh", "/tmp/run-pk-repo.sh"])
                 rc_pkr, _ = sess.run_cmd(
                     "for i in $(seq 1 90); do test -f /tmp/pk-repo.done && break; sleep 1; done; "
-                    "cat /tmp/pk-repo.out; test \"$(cat /tmp/pk-repo.done)\" = 0 && which bc && grep -q \"SYNCED 'dev'\" /tmp/pk-repo.out && grep -q 'packages=341' /tmp/pk-repo.out",
+                    "cat /tmp/pk-repo.out; test \"$(cat /tmp/pk-repo.done)\" = 0 && which bc && grep -q \"SYNCED 'dev'\" /tmp/pk-repo.out && grep -q 'packages=343' /tmp/pk-repo.out",
                     timeout=105.0,
                 )
             finally:
                 if rc_pkr != 0:
                     snap(live_qmp, "m10-debug-repo-fail")
                     sess.run_cmd("cat /tmp/pk-repo.out 2>/dev/null; ps -ef | grep -E 'pkexec|furpkg|furrbyte'; journalctl -b -u polkit -n 30 --no-pager")
-            record("m10-software-center-polkit-repo-ops", rc_pkr == 0, "Privileged repo-sync (341 packages) + remove + TUF repo-install succeeded passwordlessly on Live ISO")
+            record("m10-software-center-polkit-repo-ops", rc_pkr == 0, "Privileged repo-sync (343 packages) + remove + TUF repo-install succeeded passwordlessly on Live ISO")
 
             sess.run_cmd(
                 "su -s /bin/sh furuser -c 'export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; "
@@ -448,7 +448,7 @@ def main() -> int:
             rc_ver, out_ver = sess2.run_cmd(
                 "uname -r && openssl version && curl --version | head -n 1 && "
                 "id -nG furuser | tr ' ' '\\n' | grep -qx wheel && "
-                "test \"$(furpkg list | wc -l)\" = 339 && "
+                "test \"$(furpkg list | wc -l)\" = 340 && "
                 "firefox --version && test -f /usr/lib/NetworkManager/1.52.0/libnm-device-plugin-wifi.so && which wpa_supplicant bluetoothctl efibootmgr && "
                 "for i in $(seq 1 20); do ip -4 addr show | grep -q '10\\.0\\.2\\.' && break; sleep 1; done && "
                 "furpkg repo-sync --name dev && "
@@ -461,9 +461,9 @@ def main() -> int:
                 and "OpenSSL 3.6.5" in out_ver
                 and "curl 8.23.0" in out_ver
                 and "Mozilla Firefox 161.0.1" in out_ver
-                and "packages=341" in out_ver
+                and "packages=343" in out_ver
                 and "INSTALLED_VERSIONS_AND_TUF_OK=1" in out_ver,
-                "Verified Linux 6.18.66-3, OpenSSL 3.6.5, curl 8.23.0, Firefox 161.0.1, Wi-Fi/BT/efibootmgr, wheel group, 339 installed & live VPS TUF sync (341 packages)",
+                "Verified Linux 6.18.66-3, OpenSSL 3.6.5, curl 8.23.0, Firefox 161.0.1, Wi-Fi/BT/efibootmgr, wheel group, 340 installed & live VPS TUF sync (343 packages)",
             )
 
             rc_hw, out_hw = sess2.run_cmd(
@@ -485,7 +485,7 @@ def main() -> int:
                 "furpkg search htop && furpkg search btop && "
                 "furpkg install htop btop && "
                 "htop --version && btop --version && "
-                "test \"$(furpkg list | wc -l)\" = 341 && "
+                "test \"$(furpkg list | wc -l)\" = 342 && "
                 "echo LAPTOP_STACK_AND_APT_FURPKG_OK=1",
                 timeout=120.0,
             )

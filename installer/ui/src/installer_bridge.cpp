@@ -267,6 +267,7 @@ void InstallerBridge::inspectDisk(const QString &device) {
         if (isEsp) {
             kind = QStringLiteral("esp");
         } else if (fstype.compare("ntfs", Qt::CaseInsensitive) == 0
+                   || fstype.compare("BitLocker", Qt::CaseInsensitive) == 0
                    || pType.compare("E3C9E316-0B5C-4DB8-817D-F92DF00215AE", Qt::CaseInsensitive) == 0
                    || pType.compare("DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", Qt::CaseInsensitive) == 0) {
             kind = QStringLiteral("windows");
@@ -303,7 +304,7 @@ void InstallerBridge::inspectDisk(const QString &device) {
     }
 
     const double freeGib = static_cast<double>(m_diskFreeBytes) / (1024.0 * 1024.0 * 1024.0);
-    if (m_diskHasGpt && !m_espPartitionsModel.isEmpty() && m_diskFreeBytes >= 14LL * 1024LL * 1024LL * 1024LL) {
+    if (m_diskHasGpt && !m_espPartitionsModel.isEmpty() && m_diskFreeBytes >= 13421772800LL) {
         m_diskSummary = QStringLiteral("%1 — %2 GB free space ready for safe dual-boot")
             .arg(m_diskWindowsDetected ? QStringLiteral("Windows detected") : QStringLiteral("Existing OS detected"),
                  QString::number(freeGib, 'f', 1));

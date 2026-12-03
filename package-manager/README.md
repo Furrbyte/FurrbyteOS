@@ -9,7 +9,7 @@
 - `Cargo.toml` / `Cargo.lock` — Rust workspace (compiled offline with Furrbyte target `rustc 1.93.1` using external `$WS/cache/cargo-vendor/package-manager`).
 - [`libfur/`](libfur/Cargo.toml) — Authoritative Rust library implementing:
   - Experimental `.fur` v1 deterministic Zstandard tar format (`ADR-0008`), `.FURINFO.toml`, canonical `.FURFILES.sha256`, and Ed25519 `.FURSIGN.ed25519` signing/verification.
-  - Path normalization, reserved-path blocking (`var/lib/furpkg`), symlink-escape rejection, resource limits, and per-package `PRIVILEGED_PACKAGE_ALLOWLIST` guards (`dbus`, `shadow`, `util-linux`, `polkit`, `linux-pam`).
+  - Path normalization, reserved-path blocking (`var/lib/furpkg`), symlink-escape rejection, resource limits, and per-package `PRIVILEGED_PACKAGE_ALLOWLIST` guards (`dbus`, `shadow`, `util-linux`, `polkit`, `linux-pam`, `sudo`).
   - Non-SemVer version/release comparison (`FurVersion`, `DependencySpec`), deterministic dependency/conflict/reverse-dep planner.
   - Bundled SQLite 3 state store (`state.db`), exclusive `flock`, two-phase write-ahead filesystem transaction journal (`PREPARED` -> `APPLYING` -> `COMMITTED`), config file `.furnew` preservation, declarative triggers, live-root post-upgrade hooks (`ldconfig`, `depmod`, ESP kernel sync, `systemd-hwdb`, `glib-compile-schemas`, `gtk-update-icon-cache`, `systemctl daemon-reload`), and crash `recover`.
   - TUF client `repo_client_check_updates`, `repo_client_system_upgrade`, `repo_client_install_or_upgrade` with cache digest validation and root rotation.
