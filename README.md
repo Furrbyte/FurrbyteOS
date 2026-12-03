@@ -7,7 +7,7 @@
 
 ---
 
-The current native repository is at TUF v63. The [everyday software guide](docs/development/daily-use.md) covers the searchable Software Center, optional desktop tools, and how to get office and media applications.
+The current native repository is at TUF v64. The [everyday software guide](docs/development/daily-use.md) covers the searchable Software Center, optional desktop tools, office and media applications, and the Beta 1 desktop checks on an installed QEMU guest.
 
 ## Fixed Architectural Decisions
 

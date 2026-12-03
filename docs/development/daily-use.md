@@ -4,7 +4,7 @@ Furrbyte ships Firefox and Dolphin in Developer Beta 1. Use the Furrbyte Softwar
 
 ## Files and desktop tools
 
-Update the Software Center to add its **Repository** tab. Open that tab to browse the last synchronized native catalog. Choose **Sync Repository** if the catalog is empty or out of date. Searching matches package names and descriptions.
+On a fresh Beta 1 installation, choose **Update System** in the Software Center and reopen it to get the **Repository** tab. The updated center pulls in the Mesa release it needs. Open the **Repository** tab to browse the last synchronized native catalog. Choose **Sync Repository** if the catalog is empty or out of date. Searching matches package names and descriptions.
 
 ```bash
 sudo furpkg update
@@ -14,9 +14,13 @@ sudo furpkg install furrbyte-desktop-tools
 
 The desktop group installs Ark for archives, KCalc for calculations, KCharSelect for Unicode characters, and Filelight for finding what takes up disk space. You can also install each tool by itself. See the [native package groups](../../packages/README.md).
 
+In Dolphin, right-click a ZIP and choose **Extract → Extract here**. Use **Check Updates** in the Software Center for native packages.
+
 ## Office, PDF, video and photos
 
 Open **Discover**, search for the application, and select the **Flathub** source on its page. Flatpak downloads the application and any shared runtime dependencies on first installation.
+
+Open **Updates** in Discover for installed Flatpaks. In Writer, save the editable copy as an ODT, then use **Export Directly as PDF** in the toolbar.
 
 | Task | Application |
 | --- | --- |
@@ -30,3 +34,16 @@ Open **Discover**, search for the application, and select the **Flathub** source
 - On a fresh install, find software by its display name and install it through the graphical store. Verify that native and Flatpak updates appear in their respective stores.
 - Open and save a document, export it to PDF, and reopen the result. Play a local audio/video sample, open a photo, and extract an archive from Dolphin.
 - Repeat the checks after reboot on a representative laptop and a VM. Record the OS image, application versions, and results.
+
+### Developer Beta 1 results, 2026-12-03
+
+QEMU ran an installed copy of `furrbyte-developer-beta1-x86_64.iso` (SHA-256 `49ff84c2ca51aa2e4e20028a06f5cb8ad6bcb784791d76112a2b4cd30cbd6d2d`) with UEFI, LUKS2, Btrfs and Plasma Wayland. The representative laptop check is pending.
+
+| Workflow | Installed QEMU result |
+| --- | --- |
+| Native search and install | Searched for “archive manager” and installed `furrbyte-desktop-tools 1.0-2` from the Software Center. Ark, Filelight, KCalc and KCharSelect were installed at `26.08.3-2`. |
+| Native updates | Checked and applied signed updates from TUF v64 in the Software Center. After reboot, Software Center `0.1.0-6` reported all installed native packages up to date. A separate boot with the original Beta 1 Mesa confirmed the updated center pulls in Mesa `26.3.1-3` automatically. |
+| Flatpak install and updates | Installed VLC `3.0.24` and LibreOffice `26.8.3.1` from Flathub through Discover. Installed Gwenview and Okular `26.08.3` from Flathub with Flatpak. Discover applied an update for a disposable Flatpak test app. After reboot, the updated revision was still installed and Discover reported **Up to date**. |
+| Documents and PDF | Saved an ODT and exported a PDF in Writer. Reopened the PDF in Okular after reboot. Writer offered recovery when rebooted with the document open, and the saved file checksum matched. After closing Writer and rebooting again, the ODT opened directly. |
+| Video and photo | Played a local MP4 in VLC with both audio channels active on the virtual output. Opened a PNG in Gwenview. Both checks passed again after reboot. |
+| Archive | Used Dolphin's **Extract here** action before and after reboot. The extracted file matched the original byte for byte. |
