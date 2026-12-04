@@ -1646,7 +1646,7 @@ pub fn execute_install(
         if req.username != "furuser"
             && run_cmd("chroot", &[root_str, "/usr/bin/getent", "passwd", "furuser"], None).is_ok()
         {
-            let _ = run_cmd("chroot", &[root_str, "/usr/sbin/userdel", "-r", "furuser"], None);
+            run_cmd("chroot", &[root_str, "/usr/sbin/userdel", "-r", "furuser"], None)?;
             let _ = run_cmd("chroot", &[root_str, "/usr/sbin/groupdel", "furuser"], None);
             let live_home = target_mnt.join("home/furuser");
             if live_home.exists() {
@@ -1994,6 +1994,39 @@ mod tests {
             dry_run: true,
             confirm_destructive_format: false,
         }
+    }
+
+    #[test]
+    fn rejects_active_swap_and_partition_holders_before_format() {
+        let td = tempdir().unwrap();
+        let req = sample_req(td.path());
+        let (sys, mounts) = make_fake_sysfs(td.path(), "vdb", &req.expect_serial, req.expect_size_bytes, "");
+        let part = sys.join("vdb/vdb1");
+        fs::create_dir_all(part.join("holders")).unwrap();
+        fs::write(part.join("partition"), "1").unwrap();
+        fs::write(td.path().join("swaps"), "Filename Type Size Used Priority\n/dev/vdb1 partition 1024 0 -2\n").unwrap();
+        assert!(build_install_plan(&req, &sys, &mounts).unwrap_err().to_string().contains("active swap"));
+        fs::remove_file(td.path().join("swaps")).unwrap();
+        fs::create_dir(part.join("holders/dm-0")).unwrap();
+        assert!(build_install_plan(&req, &sys, &mounts).unwrap_err().to_string().contains("held by dm-0"));
+    }
+
+    #[test]
+    fn validates_credentials_before_destructive_operations() {
+        let td = tempdir().unwrap();
+        let mut req = sample_req(td.path());
+        let (sys, mounts) = make_fake_sysfs(td.path(), "vdb", &req.expect_serial, req.expect_size_bytes, "");
+        for password in ["short".into(), "has a newline\n".into(), "парольдиска".into(), "x".repeat(512)] {
+            req.luks_passphrase = password;
+            assert!(build_install_plan(&req, &sys, &mounts).is_err());
+        }
+        req.luks_passphrase = "valid test passphrase".into();
+        req.dry_run = false;
+        req.confirm_destructive_format = true;
+        req.root_password.clear();
+        assert!(execute_install(&req, &sys, &mounts).unwrap_err().to_string().contains("explicit user and root passwords"));
+        req.username = "root".into();
+        assert!(build_install_plan(&req, &sys, &mounts).unwrap_err().to_string().contains("invalid username"));
     }
 
     #[test]

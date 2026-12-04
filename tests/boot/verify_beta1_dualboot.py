@@ -194,13 +194,16 @@ def main() -> int:
             record("dualboot-unprivileged-furuser-plan-alongside", rc_uplan == 0, "Unprivileged furuser validated alongside dual-boot plan with zero root privileges")
 
             # Protected OS partition guard check
-            rc_prot, _ = sess.run_cmd(
-                f"furrbyte-installer plan --target-device /dev/vda --expect-serial {target_serial} "
-                f"--expect-size-bytes {disk_bytes} --mode use-partition --esp-partition /dev/vda1 "
-                f"--root-partition /dev/vda4 --passwords-json-stdin < /tmp/qa-install-secrets "
-                f"--packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub"
-            )
-            record("dualboot-refuses-protected-winre-partition", rc_prot != 0, "Fail-closed guard refused protected Windows Recovery partition /dev/vda4")
+            for partition, kind in [("/dev/vda3", "windows-data"), ("/dev/vda4", "winre")]:
+                rc_prot, out_prot = sess.run_cmd(
+                    f"furrbyte-installer plan --target-device /dev/vda --expect-serial {target_serial} "
+                    f"--expect-size-bytes {disk_bytes} --mode use-partition --esp-partition /dev/vda1 "
+                    f"--root-partition {partition} --passwords-json-stdin < /tmp/qa-install-secrets "
+                    f"--packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub"
+                )
+                record(f"dualboot-refuses-protected-{kind}-partition",
+                       rc_prot != 0 and "protected OS" in out_prot,
+                       f"Installer refused protected {kind} partition {partition}")
 
             # Safe Alongside installation into unallocated middle gap (using custom username `alex` to verify live `furuser` cleanup)
             rc_db, out_db = sess.run_cmd(
