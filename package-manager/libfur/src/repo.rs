@@ -607,6 +607,7 @@ fn publish_snapshot(
         }
         let out = candidate.join(fname);
         fs::create_dir(&out)?;
+        fs::set_permissions(&out, fs::metadata(entry.path())?.permissions())?;
         for child in fs::read_dir(entry.path())? {
             let child = child?;
             if !child.file_type()?.is_file() {
@@ -690,6 +691,16 @@ fn verify_local_repo_state_with_keys(
     repo_dir: &Path,
     key_dir: &Path,
 ) -> FurResult<VerifiedLocalRepo> {
+    verify_local_repo_state_for_roles(repo_dir, key_dir, true, true, true)
+}
+
+fn verify_local_repo_state_for_roles(
+    repo_dir: &Path,
+    key_dir: &Path,
+    require_targets_key: bool,
+    require_snapshot_key: bool,
+    verify_target_files: bool,
+) -> FurResult<VerifiedLocalRepo> {
     let meta_dir = repo_dir.join("metadata");
     let targets_dir = repo_dir.join("targets");
 
@@ -706,13 +717,17 @@ fn verify_local_repo_state_with_keys(
         .ok_or_else(|| FurError::RepoError("root.json missing 'root' role".to_string()))?;
     verify_tuf_threshold(&cur_root, &cur_root.signed.keys, root_role, "root")?;
 
-    // Bind online signing keys in key_dir to root.json so a rogue root.json planted in repo_dir is rejected!
-    let targets_key = load_private_key(&key_dir.join("targets.key"))?;
-    let snap_key = load_private_key(&key_dir.join("snapshot.key"))?;
+    // Bind required online signing keys in key_dir to root.json so a rogue root.json planted in repo_dir is rejected!
     let ts_key = load_private_key(&key_dir.join("timestamp.key"))?;
-    verify_key_authorized_in_root(&cur_root.signed, "targets", &targets_key)?;
-    verify_key_authorized_in_root(&cur_root.signed, "snapshot", &snap_key)?;
     verify_key_authorized_in_root(&cur_root.signed, "timestamp", &ts_key)?;
+    if require_snapshot_key {
+        let snap_key = load_private_key(&key_dir.join("snapshot.key"))?;
+        verify_key_authorized_in_root(&cur_root.signed, "snapshot", &snap_key)?;
+    }
+    if require_targets_key {
+        let targets_key = load_private_key(&key_dir.join("targets.key"))?;
+        verify_key_authorized_in_root(&cur_root.signed, "targets", &targets_key)?;
+    }
 
     // Verify timestamp.json
     let ts_bytes = fs::read(meta_dir.join("timestamp.json"))?;
@@ -798,26 +813,28 @@ fn verify_local_repo_state_with_keys(
     let index: RepoIndex = serde_json::from_slice(&index_bytes)
         .map_err(|e| FurError::RepoError(format!("failed reading targets/index.json: {e}")))?;
 
-    // Re-hash every target file declared in verified targets.json on disk
-    for (name, desc) in &cur_targets.signed.targets {
-        if name == "index.json" {
-            continue;
-        }
-        validate_remote_rel_path(name)?;
-        let p = targets_dir.join(name);
-        if !p.is_file() {
-            return Err(FurError::RepoError(format!(
-                "existing target '{name}' declared in targets.json missing on disk"
-            )));
-        }
-        let (sha, len) = sha256_file(&p)?;
-        if len != desc.length || desc.hashes.get("sha256").map(|s| s.as_str()) != Some(sha.as_str())
-        {
-            return Err(FurError::RepoError(format!(
-                "existing target '{name}' tampered on disk (expected len={} sha256={:?}, got len={len} sha256={sha})",
-                desc.length,
-                desc.hashes.get("sha256")
-            )));
+    // Re-hash every target file declared in verified targets.json on disk when targets metadata is being updated
+    if verify_target_files {
+        for (name, desc) in &cur_targets.signed.targets {
+            if name == "index.json" {
+                continue;
+            }
+            validate_remote_rel_path(name)?;
+            let p = targets_dir.join(name);
+            if !p.is_file() {
+                return Err(FurError::RepoError(format!(
+                    "existing target '{name}' declared in targets.json missing on disk"
+                )));
+            }
+            let (sha, len) = sha256_file(&p)?;
+            if len != desc.length || desc.hashes.get("sha256").map(|s| s.as_str()) != Some(sha.as_str())
+            {
+                return Err(FurError::RepoError(format!(
+                    "existing target '{name}' tampered on disk (expected len={} sha256={:?}, got len={len} sha256={sha})",
+                    desc.length,
+                    desc.hashes.get("sha256")
+                )));
+            }
         }
     }
 
@@ -999,7 +1016,13 @@ fn refresh_snapshot(
     opts: RepoRefreshOptions,
     now: DateTime<Utc>,
 ) -> FurResult<RepoPublishReport> {
-    let verified = verify_local_repo_state_with_keys(repo_dir, key_dir)?;
+    let verified = verify_local_repo_state_for_roles(
+        repo_dir,
+        key_dir,
+        opts.refresh_targets,
+        opts.refresh_snapshot || opts.refresh_targets,
+        opts.refresh_targets,
+    )?;
     let meta_dir = repo_dir.join("metadata");
 
     let mut root_ver = verified.cur_root.signed.version;
@@ -3580,6 +3603,67 @@ mod tests {
         assert_eq!(s2.root_version, 2);
         assert_eq!(s2.targets_version, 3);
         assert_eq!(s2.timestamp_version, 4);
+    }
+
+    #[test]
+    fn repo_refresh_supports_split_online_timestamp_and_snapshot_keys() {
+        let tmp = TempDir::new().unwrap();
+        let repo_dir = tmp.path().join("repo");
+        let full_keys = tmp.path().join("full-keys");
+        let online_keys = tmp.path().join("online-keys");
+        fs::create_dir_all(&online_keys).unwrap();
+
+        let t0 = DateTime::parse_from_rfc3339("2026-12-04T08:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        repo_init(&repo_dir, &full_keys, t0).unwrap();
+        let p1 = make_pkg(tmp.path(), "tool", "1.0", vec![], b"T1");
+        repo_add_package(
+            &repo_dir,
+            &full_keys,
+            &p1,
+            &VerifyOptions {
+                allow_unsigned: true,
+                ..Default::default()
+            },
+            t0,
+        )
+        .unwrap();
+
+        // Copy ONLY timestamp.key + snapshot.key (no root.key, no targets.key)
+        fs::copy(full_keys.join("timestamp.key"), online_keys.join("timestamp.key")).unwrap();
+        fs::copy(full_keys.join("snapshot.key"), online_keys.join("snapshot.key")).unwrap();
+
+        let t1 = t0 + Duration::hours(12);
+        let r = repo_refresh(
+            &repo_dir,
+            &online_keys,
+            RepoRefreshOptions {
+                refresh_snapshot: true,
+                refresh_targets: false,
+                resign_root: false,
+            },
+            t1,
+        )
+        .unwrap();
+        assert_eq!(r.root_version, 1);
+        assert_eq!(r.targets_version, 2);
+        assert_eq!(r.snapshot_version, 3);
+        assert_eq!(r.timestamp_version, 3);
+        repo_verify_dir(&repo_dir, &repo_dir.join("metadata/1.root.json"), t1).unwrap();
+
+        // Refreshing targets without targets.key must still fail closed!
+        assert!(repo_refresh(
+            &repo_dir,
+            &online_keys,
+            RepoRefreshOptions {
+                refresh_snapshot: true,
+                refresh_targets: true,
+                resign_root: false,
+            },
+            t1,
+        )
+        .is_err());
     }
 
     #[test]
