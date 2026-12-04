@@ -9,7 +9,9 @@
 
 Download the Developer Beta 1 ISO, SHA-256 checksum and SPDX package inventory from the [official release directory](https://downloads.furrbyte.org/releases/beta1/). The [GitHub pre-release](https://github.com/Furrbyte/FurrbyteOS/releases/tag/developer-beta1) also offers the ISO in three archive volumes.
 
-The current native repository is at TUF v64. The [everyday software guide](docs/development/daily-use.md) covers the searchable Software Center, optional desktop tools, office and media applications, and the Beta 1 desktop checks on an installed QEMU guest.
+For VMware Workstation, use the [VMware fix release](https://github.com/Furrbyte/FurrbyteOS/releases/tag/developer-beta1-vmware-fix) for LSI Logic SCSI disk detection and a visible Wayland cursor.
+
+The current native repository is at TUF v65. The [everyday software guide](docs/development/daily-use.md) covers the searchable Software Center, optional desktop tools, office and media applications, and the Beta 1 desktop checks on an installed QEMU guest.
 
 ## Fixed Architectural Decisions
 

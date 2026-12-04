@@ -18,11 +18,13 @@ The image boots through UEFI (`EFI/BOOT/BOOTX64.EFI` and El Torito `efiboot.img`
 
 The original Beta 1 ISO can see a SATA disk but lacks the drivers for VMware's LSI Logic Parallel and LSI Logic SAS controllers. For an existing VM with a SCSI disk, attach the [VMware fix ISO](https://downloads.furrbyte.org/releases/beta1-vmware-fix/furrbyte-developer-beta1-vmware-fix-x86_64.iso) to its virtual CD/DVD drive and boot from it. Keep the existing virtual disk attached. For a fresh VM using the original ISO, choose SATA when creating the virtual disk.
 
+The VMware image is `furrbyte-developer-beta1-vmware-fix-x86_64.iso` (5,832,683,520 bytes). Its SHA-256 is `2b25d9670f58680ba79824f40a389157e5b22921135d6fc545f6f9e2929c8206`. The [GitHub pre-release](https://github.com/Furrbyte/FurrbyteOS/releases/tag/developer-beta1-vmware-fix) offers the same image in three parts. Download all three into one folder and open `.7z.001` with 7-Zip to extract the ISO.
+
 The fix includes both LSI drivers in the kernel so the installer and the early encrypted boot can reach the same disk. SDDM and Plasma use a software cursor on VMware. On an existing installation, use **Update System** in the Software Center to install `furrbyte-linux-kernel 6.18.66-6` and `furrbyte-branding 0.1.0-9`, then reboot. The [in-guest check](../tests/boot/check_vmware_guest.py) reports the disks on the attached LSI controllers and the cursor setting of the running compositor.
 
 ### Boot options
 
-1. Verify `furrbyte-developer-beta1-x86_64.iso` matches `49ff84c2ca51aa2e4e20028a06f5cb8ad6bcb784791d76112a2b4cd30cbd6d2d` (`Get-FileHash -Algorithm SHA256` on Windows or `sha256sum -c SHA256SUMS --ignore-missing` on Linux with the ISO and checksum file in the same directory).
+1. Download `SHA256SUMS` from the same release as your ISO. On Windows, run `Get-FileHash -Algorithm SHA256 <ISO filename>` and compare the result with the entry for that filename. On Linux, place the ISO and checksum file in the same directory and run `sha256sum -c SHA256SUMS --ignore-missing`.
 2. Ensure firmware is set to **UEFI mode with Secure Boot disabled** (Secure Boot key enrollment / UKI signing remain open for a subsequent release).
 3. On physical hardware, place the whole ISO on a **Ventoy** flash drive (Normal mode or GRUB2 mode — the initramfs natively detects and loop-mounts the `.iso` file from `exfat`/`vfat`/`ntfs3`/`ext2-4`/`btrfs` partitions even if Ventoy's hook skips custom `/init`; direct DD/raw mode via Rufus or balenaEtcher also works).
 4. Choose **Furrbyte Linux Live (UEFI)** from GRUB — it boots directly into the KDE Plasma 6 desktop as `furuser` with no SDDM login prompt and no password prompt when launching **Install Furrbyte Linux** (`furuser` fallback TTY/admin password remains `furuser`:`furrbyte`, `root` password `furrbyte-root`). Live mode runs completely in RAM/OverlayFS and leaves internal drives untouched until installation is explicitly confirmed.
