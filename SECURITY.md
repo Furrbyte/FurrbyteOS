@@ -4,6 +4,8 @@
 
 Developer Beta 1 ships a signed native package repository, AppArmor profiles, a host firewall and LUKS2 installation. The published Beta 1 images predate the current installer and package-manager fixes. Use disposable virtual disks when testing those images. See the [security baseline](docs/security/security-baseline.md) for the controls and their limits.
 
+If you installed Beta 1 with the command-line installer and accepted its default credentials, change the installed user password with `passwd` and the root password with `sudo passwd root`. Updating the installer affects future installations. Existing encrypted disks keep their original LUKS2 keyslot parameters.
+
 ## Mandatory Repository & Build Security Rules
 
 1. **No private keys or credentials in Git.** Never commit signing keys (`.key`, `.pem`, `.sec`, `.priv`, private `.gpg` keyrings), tokens, or passwords. Only audited **public** verification keys (`*.asc`) may be stored in `bootstrap/manifests/keyrings/`.

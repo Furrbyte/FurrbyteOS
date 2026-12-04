@@ -52,7 +52,7 @@ The prior focused Developer Alpha review flagged three core security-sensitive p
 These checks used binaries built from the remediation branch and a disposable signed package repository. The public Beta 1 ISO predates these fixes.
 
 - A fresh UEFI guest installed all 360 packages from the Beta 1 pool with the updated installer and package manager. The new LUKS2 keyslot used Argon2id. The guest unlocked and booted from its own disk.
-- On a simulated Windows GPT disk, the installer refused both the Microsoft Basic Data partition and the recovery partition when explicitly selected for the Linux root.
+- On a simulated Windows GPT disk, the installer refused both the Microsoft Basic Data partition and the recovery partition when explicitly selected for the Linux root. Installation into the free space preserved both Windows EFI files and the sampled data and recovery partition hashes. After reboot, the custom account had UID 1000 and sudo access, and the Live account was absent.
 - A signed kernel upgrade changed the running release from `6.18.66-furrbyte-alpha` to `6.18.66-furrbyte-alpha-qa1` after reboot. The same test passed on a copy of an existing VMware installation using the original embedded EFI menu. Both boot tests ran under QEMU/KVM.
 - The guest exposed the kernel lockdown interface and reported a signer for an installed module. Lockdown enforcement was off in this test boot. The timesync daemon ran under its enforcing AppArmor profile.
 - The firewall applied its default rules for an invalid profile name and blocked outgoing non-loopback traffic when the default rules file was missing. Switching to Privacy configured authenticated DNS-over-TLS with Quad9. Switching back restored the resolver configuration.

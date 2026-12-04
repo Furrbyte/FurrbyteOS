@@ -1646,11 +1646,15 @@ pub fn execute_install(
         if req.username != "furuser"
             && run_cmd("chroot", &[root_str, "/usr/bin/getent", "passwd", "furuser"], None).is_ok()
         {
-            run_cmd("chroot", &[root_str, "/usr/sbin/userdel", "-r", "furuser"], None)?;
-            let _ = run_cmd("chroot", &[root_str, "/usr/sbin/groupdel", "furuser"], None);
+            // Packaged home files have normalized ownership. Remove the account
+            // separately so shadow does not reject the root-owned template home.
+            run_cmd("chroot", &[root_str, "/usr/sbin/userdel", "furuser"], None)?;
+            if run_cmd("chroot", &[root_str, "/usr/bin/getent", "group", "furuser"], None).is_ok() {
+                run_cmd("chroot", &[root_str, "/usr/sbin/groupdel", "furuser"], None)?;
+            }
             let live_home = target_mnt.join("home/furuser");
             if live_home.exists() {
-                let _ = fs::remove_dir_all(&live_home);
+                fs::remove_dir_all(&live_home)?;
             }
         }
         let account_exists = run_cmd("chroot", &[root_str, "/usr/bin/getent", "passwd", &req.username], None).is_ok();

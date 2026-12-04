@@ -1174,7 +1174,7 @@ fn download_verified_targets(
         let expected_sha = tdesc.hashes.get("sha256").map(|s| s.as_str()).unwrap_or("");
         let filename = &entry.filename;
         if !filename.ends_with(".fur") || filename.starts_with('.') || !filename.bytes().all(|c|
-            c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.' | b'_')) {
+            c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.' | b'_' | b'~' | b':')) {
             return Err(FurError::RepoError("invalid package cache filename".into()));
         }
         let cached = cache_dir.join(filename);
