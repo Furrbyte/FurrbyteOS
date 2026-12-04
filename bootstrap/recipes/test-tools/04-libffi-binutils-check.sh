@@ -18,7 +18,7 @@ SRC_FFI="${AUDIT_BUILD_DIR}/libffi-3.5.2"
 rm -rf "$SRC_FFI"
 tar -xf "${SOURCES_DIR}/libffi-3.5.2.tar.gz" -C "${AUDIT_BUILD_DIR}"
 cd "$SRC_FFI"
-./configure --prefix=/usr --disable-static --with-gcc-arch=native > "$OUT/libffi-configure.log" 2>&1
+./configure --prefix=/usr --disable-static --with-gcc-arch=x86-64 > "$OUT/libffi-configure.log" 2>&1
 make -j"${JOBS}" > "$OUT/libffi-build.log" 2>&1
 set +e
 make -k check > "$OUT/libffi-check.log" 2>&1

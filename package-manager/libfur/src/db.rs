@@ -10,6 +10,7 @@ pub const STATE_REL_DIR: &str = "var/lib/furpkg";
 pub const ROOT_MARKER_FILE: &str = "root.toml";
 pub const DB_FILE: &str = "state.db";
 pub const LOCK_FILE: &str = "lock";
+pub const REPO_LOCK_FILE: &str = ".furrepo.lock";
 pub const TX_DIR: &str = "tx";
 pub const ACTIVE_TX_FILE: &str = "tx/active.json";
 
@@ -108,28 +109,53 @@ impl RootLock {
     pub fn acquire(root: &Path, allow_live_root: bool) -> FurResult<Self> {
         let sdir = ensure_initialized_root(root, allow_live_root)?;
         let lock_path = sdir.join(LOCK_FILE);
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc != 0 {
-                let err = std::io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                    return Err(FurError::LockBusy(lock_path));
-                }
-                return Err(FurError::Io(err));
-            }
-        }
-
+        let file = acquire_exclusive_lock_file(&lock_path)?;
         Ok(Self { _file: file })
     }
+}
+
+/// Exclusive non-blocking lock on `<repo_dir>/.furrepo.lock` (mode `0o600`) serializing all
+/// mutating `furrepo` operations (`init`, `add`, `rotate-root`, `refresh`).
+pub struct RepoLock {
+    _file: File,
+}
+
+impl RepoLock {
+    pub fn acquire(repo_dir: &Path) -> FurResult<Self> {
+        let lock_path = repo_dir.join(REPO_LOCK_FILE);
+        let file = acquire_exclusive_lock_file(&lock_path)?;
+        Ok(Self { _file: file })
+    }
+}
+
+fn acquire_exclusive_lock_file(lock_path: &Path) -> FurResult<File> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(lock_path)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::io::AsRawFd;
+        // Tighten pre-existing lock files (e.g. from older installs with 0644) to 0600 so
+        // unprivileged local users cannot open a read-only fd and take flock(2) on them.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                return Err(FurError::LockBusy(lock_path.to_path_buf()));
+            }
+            return Err(FurError::Io(err));
+        }
+    }
+
+    Ok(file)
 }
 
 pub fn open_db(root: &Path, allow_live_root: bool) -> FurResult<Connection> {

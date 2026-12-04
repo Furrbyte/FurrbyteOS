@@ -11,6 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from furrbyte_build.m2_builder import (
+    DEFAULT_HARDENING_CFLAGS,
+    DEFAULT_HARDENING_CXXFLAGS,
+    DEFAULT_HARDENING_LDFLAGS,
     _M2_SANDBOX_SCRIPT,
     build_m2_sandbox_command,
     build_package,
@@ -18,7 +21,6 @@ from furrbyte_build.m2_builder import (
     compute_m2_cache_key,
     generate_staging_manifest,
     load_package_recipe,
-    verify_staging_tree,
 )
 from furrbyte_build.verify import compute_sha256
 
@@ -133,6 +135,13 @@ def test_real_gzip_recipe_and_sandbox_command(tmp_path: Path) -> None:
         source_date_epoch=recipe.source_date_epoch,
     )
     assert cmd[:7] == ["podman", "unshare", "unshare", "--mount", "--pid", "--net", "--fork"]
+    assert DEFAULT_HARDENING_CFLAGS in cmd
+    assert DEFAULT_HARDENING_CXXFLAGS in cmd
+    assert DEFAULT_HARDENING_LDFLAGS in cmd
+    assert "-D_FORTIFY_SOURCE=2" in DEFAULT_HARDENING_CFLAGS
+    assert "-fstack-clash-protection" in DEFAULT_HARDENING_CFLAGS
+    assert "-fcf-protection=full" in DEFAULT_HARDENING_CFLAGS
+    assert "-Wl,-z,relro,-z,now" in DEFAULT_HARDENING_LDFLAGS
     assert 'mount -o remount,ro,bind "$SANDBOX_BASE/$name"' in _M2_SANDBOX_SCRIPT
     assert 'mount -o remount,ro "$SANDBOX_BASE"' in _M2_SANDBOX_SCRIPT
     assert 'mount -o remount,ro,bind "$SANDBOX_BASE/sources"' in _M2_SANDBOX_SCRIPT

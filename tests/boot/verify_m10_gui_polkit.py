@@ -103,7 +103,7 @@ def run_in_user_session(
     if stdin_file:
         props.extend(["-p", f"StandardInput=file:{stdin_file}"])
     if log_file:
-        props.extend([f"-p", f"StandardOutput=file:{log_file}", "-p", "StandardError=inherit"])
+        props.extend(["-p", f"StandardOutput=file:{log_file}", "-p", "StandardError=inherit"])
     inner = " ".join(
         [
             "export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus;",
@@ -159,9 +159,10 @@ def main() -> int:
     luks_pass = "furrbyte-alpha-luks2-pass"
     checks: list[dict[str, Any]] = []
     screenshots: list[str] = []
+    error_msg: str | None = None
 
     def write_report(passed: bool) -> None:
-        report = {
+        report: dict[str, Any] = {
             "schema_version": 1,
             "verified_at_utc": datetime.now(timezone.utc).isoformat(),
             "iso_path": str(iso_path),
@@ -169,6 +170,8 @@ def main() -> int:
             "checks": checks,
             "screenshots": screenshots,
         }
+        if error_msg:
+            report["error"] = error_msg
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     def record(cid: str, ok: bool, summary: str) -> None:
@@ -190,7 +193,8 @@ def main() -> int:
         return ""
 
     passed = False
-    with tempfile.TemporaryDirectory(prefix="furrbyte-m10-polkit-", dir=str(ws / "tmp")) as tmp_str:
+    try:
+      with tempfile.TemporaryDirectory(prefix="furrbyte-m10-polkit-", dir=str(ws / "tmp")) as tmp_str:
         tmp = Path(tmp_str)
         vars_live = tmp / "OVMF_VARS_live.fd"
         vars_inst = tmp / "OVMF_VARS_inst.fd"
@@ -371,18 +375,45 @@ def main() -> int:
             s_inst = snap(live_qmp, "m10-gui-installer-window")
             record("m10-installer-ui-launched", rc_inst_start == 0 and bool(s_inst), f"Launched furrbyte-installer-ui on Plasma Wayland ({s_inst})")
 
+            # Capture exact exit status of `/usr/bin/furrbyte-installer install` on the ephemeral Live overlay
+            # so a timeout or non-zero installer failure can never silently pass (Issue #15).
+            rc_shim, _ = sess.run_cmd(
+                "rm -f /tmp/gui-installer.rc && "
+                "mv /usr/bin/furrbyte-installer /usr/bin/furrbyte-installer.real && "
+                "cat <<'EOF' > /usr/bin/furrbyte-installer\n"
+                "#!/bin/sh\n"
+                "/usr/bin/furrbyte-installer.real \"$@\"\n"
+                "rc=$?\n"
+                "if [ \"${1:-}\" = \"install\" ]; then\n"
+                "  printf '%s\\n' \"$rc\" > /tmp/gui-installer.rc\n"
+                "fi\n"
+                "exit \"$rc\"\n"
+                "EOF\n"
+                "chmod 0755 /usr/bin/furrbyte-installer"
+            )
+            assert rc_shim == 0
+
             # Trigger Format & Install (Ctrl+I -> confirm dialog -> Enter -> passwordless pkexec on Live ISO)
             qmp_send_key(live_qmp, ["ctrl", "i"])
             time.sleep(1.5)
             snap(live_qmp, "m10-gui-installer-confirm")
             qmp_send_key(live_qmp, ["ret"])
 
-            # Wait for furrbyte-installer triggered by the GUI + Polkit to start and complete
+            # Wait for furrbyte-installer triggered by the GUI + Polkit to start, finish, and exit 0
             rc_guinst, out_guinst = sess.run_cmd(
-                "started=0; for i in $(seq 1 30); do pgrep -f '/usr/bin/furrbyte-installer install' >/dev/null && started=1 && break; sleep 1; done; "
+                "started=0; finished=0; "
+                "for i in $(seq 1 30); do pgrep -f '/usr/bin/furrbyte-installer.real install' >/dev/null && started=1 && break; sleep 1; done; "
                 "echo INSTALLER_STARTED=$started; "
-                "for i in $(seq 1 360); do pgrep -f '/usr/bin/furrbyte-installer install' >/dev/null || break; sleep 1; done; "
-                "test \"$started\" = 1 && sleep 2 && blkid -o value -s TYPE /dev/vda2 && echo GUI_INSTALL_FINISHED=1",
+                "for i in $(seq 1 540); do "
+                "  if [ -f /tmp/gui-installer.rc ] && ! pgrep -f '/usr/bin/furrbyte-installer.real install' >/dev/null; then finished=1; break; fi; "
+                "  sleep 1; "
+                "done; "
+                "echo INSTALLER_FINISHED=$finished; "
+                "inst_rc=$(cat /tmp/gui-installer.rc 2>/dev/null || echo MISSING); "
+                "echo INSTALLER_EXIT_CODE=$inst_rc; "
+                "mv -f /usr/bin/furrbyte-installer.real /usr/bin/furrbyte-installer; "
+                "test \"$started\" = 1 && test \"$finished\" = 1 && test \"$inst_rc\" = 0 && "
+                "sleep 2 && blkid -o value -s TYPE /dev/vda2 && echo GUI_INSTALL_FINISHED=1",
                 timeout=600.0,
             )
             if rc_guinst != 0:
@@ -391,8 +422,13 @@ def main() -> int:
             snap(live_qmp, "m10-gui-installer-complete")
             record(
                 "m10-gui-live-install",
-                rc_guinst == 0 and "INSTALLER_STARTED=1" in out_guinst and "crypto_LUKS" in out_guinst and "GUI_INSTALL_FINISHED=1" in out_guinst,
-                "Graphical installer formatted GPT+ESP+LUKS2+Btrfs passwordlessly from Live ISO",
+                rc_guinst == 0
+                and "INSTALLER_STARTED=1" in out_guinst
+                and "INSTALLER_FINISHED=1" in out_guinst
+                and "INSTALLER_EXIT_CODE=0" in out_guinst
+                and "crypto_LUKS" in out_guinst
+                and "GUI_INSTALL_FINISHED=1" in out_guinst,
+                "Graphical installer exited 0 and formatted GPT+ESP+LUKS2+Btrfs passwordlessly from Live ISO",
             )
 
             sess.send_line("systemctl poweroff; exit")
@@ -582,14 +618,17 @@ def main() -> int:
                 sess2._pump(0.2)
             record("m10-installed-poweroff", proc2.poll() == 0, f"Installed system powered off cleanly (rc={proc2.poll()})")
             passed = True
-        except (AssertionError, RuntimeError, TimeoutError) as exc:
-            if not checks or checks[-1]["status"] != "FAIL":
-                checks.append({"id": "m10-gui-polkit", "status": "FAIL", "summary": str(exc)})
-            print(str(exc), file=sys.stderr)
         finally:
             close_qemu(proc2, sess2)
+    except Exception as exc:
+        passed = False
+        error_msg = f"{type(exc).__name__}: {exc}"
+        if not checks or checks[-1]["status"] != "FAIL":
+            checks.append({"id": "m10-gui-polkit", "status": "FAIL", "summary": error_msg})
+        print(f"ERROR: {error_msg}", file=sys.stderr, flush=True)
+    finally:
+        write_report(passed)
 
-    write_report(passed)
     print(f"M10 Graphical Polkit E2E Verification: {'PASS' if passed else 'FAIL'}")
     return 0 if passed else 2
 

@@ -40,4 +40,5 @@ if [ -f /usr/share/man/man3/Thread.3 ]; then
   mv -v /usr/share/man/man3/{Thread,Tcl_Thread}.3
 fi
 rm -rf "$SRC"
-echo 'puts [info patchlevel]' | tclsh | grep -qx '8.6.17'
+tcl_ver="$(echo 'puts [info patchlevel]' | tclsh)"
+grep -qx '8.6.17' <<<"$tcl_ver"

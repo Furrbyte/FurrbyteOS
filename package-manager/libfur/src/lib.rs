@@ -15,7 +15,8 @@ pub use archive::{
     verify_package, DevKeyFile, PackReport, VerifiedPackage, VerifyOptions,
 };
 pub use db::{
-    get_package, get_package_files, init_root, list_packages, open_db, InstalledPackage, RootLock,
+    get_package, get_package_files, init_root, list_packages, open_db, InstalledPackage, RepoLock,
+    RootLock,
 };
 pub use error::{FurError, FurResult};
 pub use metadata::{
@@ -457,5 +458,226 @@ mod integration_tests {
         assert!(!root.join("usr/bin/f1").exists());
         assert!(root.join("usr/bin").is_dir()); // shared dir preserved for peer!
         assert!(verify_installed(&root, Some("peer"), false).unwrap().passed);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn lock_files_enforce_0600_mode_and_tighten_existing_locks() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        init_root(&root, false).unwrap();
+
+        // Pre-create a world-readable 0644 lock file (simulating older install)
+        let root_lock_path = root.join("var/lib/furpkg/lock");
+        fs::write(&root_lock_path, b"").unwrap();
+        fs::set_permissions(&root_lock_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        {
+            let _lock = RootLock::acquire(&root, false).unwrap();
+            let mode = fs::metadata(&root_lock_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "RootLock must tighten existing lock file to 0600");
+        }
+
+        // RepoLock creates 0600 lock file and rejects concurrent acquisition
+        let repo_dir = tmp.path().join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        let repo_lock_path = repo_dir.join(".furrepo.lock");
+        {
+            let _rlock = RepoLock::acquire(&repo_dir).unwrap();
+            let mode = fs::metadata(&repo_lock_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "RepoLock must create lock file with 0600");
+            assert!(matches!(
+                RepoLock::acquire(&repo_dir),
+                Err(FurError::LockBusy(_))
+            ));
+        }
+        // Re-acquiring succeeds after drop
+        let _rlock2 = RepoLock::acquire(&repo_dir).unwrap();
+    }
+
+    #[test]
+    fn protected_system_state_files_never_deleted_or_overwritten_on_upgrade_or_remove() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        init_root(&root, false).unwrap();
+        let dev_opts = TxOptions {
+            allow_unsigned: true,
+            ..Default::default()
+        };
+
+        // 1. Old legacy `shadow` release ships etc/shadow, etc/passwd, etc/machine-id without config_files
+        let st_v1 = tmp.path().join("shadow-v1");
+        write_file_with_mode(&st_v1.join("usr/bin/passwd"), b"PASSWD_V1", 0o755);
+        write_file_with_mode(&st_v1.join("etc/shadow"), b"root:build-default\n", 0o600);
+        write_file_with_mode(&st_v1.join("etc/passwd"), b"root:x:0:0::/root:/bin/bash\n", 0o644);
+        write_file_with_mode(&st_v1.join("etc/machine-id"), b"build-time-id\n", 0o644);
+        write_file_with_mode(&st_v1.join("etc/login.defs"), b"UMASK 022\n", 0o644);
+        let mut info_v1 = sample_info("shadow", "4.19.3", 1);
+        info_v1.config_files = vec!["etc/login.defs".to_string()];
+        let fur_v1 = tmp.path().join("shadow-v1.fur");
+        pack_package(&st_v1, &info_v1, &fur_v1, None, ArchiveLimits::default()).unwrap();
+
+        install_packages(&root, &[fur_v1], &dev_opts, ArchiveLimits::default()).unwrap();
+
+        // Simulate installer/user editing account files & machine-id & login.defs
+        fs::write(root.join("etc/shadow"), b"root:user-real-hash\nalice:alice-hash\n").unwrap();
+        fs::write(
+            root.join("etc/passwd"),
+            b"root:x:0:0::/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n",
+        )
+        .unwrap();
+        fs::write(root.join("etc/machine-id"), b"unique-host-machine-id\n").unwrap();
+        fs::write(root.join("etc/login.defs"), b"HOME_MODE 0700\n").unwrap();
+
+        // 2. Intermediate upgrade that STILL ships etc/shadow & etc/login.defs (even without config_files!)
+        // must preserve user's on-disk copies and NOT revert passwords!
+        let st_v2 = tmp.path().join("shadow-v2");
+        write_file_with_mode(&st_v2.join("usr/bin/passwd"), b"PASSWD_V2", 0o755);
+        write_file_with_mode(&st_v2.join("etc/shadow"), b"root:reverted-default\n", 0o600);
+        write_file_with_mode(&st_v2.join("etc/passwd"), b"root:x:0:0::/root:/bin/bash\n", 0o644);
+        write_file_with_mode(&st_v2.join("etc/machine-id"), b"other-build-id\n", 0o444);
+        write_file_with_mode(&st_v2.join("etc/login.defs"), b"UMASK 077\n", 0o644);
+        let info_v2 = sample_info("shadow", "4.19.3", 2);
+        let fur_v2 = tmp.path().join("shadow-v2.fur");
+        pack_package(&st_v2, &info_v2, &fur_v2, None, ArchiveLimits::default()).unwrap();
+
+        let up2 = upgrade_packages(&root, &[fur_v2], &dev_opts, ArchiveLimits::default()).unwrap();
+        assert_eq!(
+            fs::read(root.join("etc/shadow")).unwrap(),
+            b"root:user-real-hash\nalice:alice-hash\n"
+        );
+        assert_eq!(
+            fs::read(root.join("etc/machine-id")).unwrap(),
+            b"unique-host-machine-id\n"
+        );
+        assert_eq!(
+            fs::read(root.join("etc/login.defs")).unwrap(),
+            b"HOME_MODE 0700\n"
+        );
+        assert!(up2[0].preserved_files.contains(&"etc/shadow".to_string()));
+        assert!(up2[0].preserved_files.contains(&"etc/machine-id".to_string()));
+        assert!(up2[0].preserved_files.contains(&"etc/login.defs".to_string()));
+        assert!(!up2[0].config_notices.is_empty());
+
+        // 3. Fixed release drops etc/shadow, etc/passwd, etc/machine-id from payload completely ->
+        // upgrading must NOT delete them from disk!
+        let st_v3 = tmp.path().join("shadow-v3");
+        write_file_with_mode(&st_v3.join("usr/bin/passwd"), b"PASSWD_V3", 0o755);
+        let info_v3 = sample_info("shadow", "4.19.4", 1);
+        let fur_v3 = tmp.path().join("shadow-v3.fur");
+        pack_package(&st_v3, &info_v3, &fur_v3, None, ArchiveLimits::default()).unwrap();
+
+        let up3 = upgrade_packages(&root, &[fur_v3], &dev_opts, ArchiveLimits::default()).unwrap();
+        assert_eq!(
+            fs::read(root.join("etc/shadow")).unwrap(),
+            b"root:user-real-hash\nalice:alice-hash\n"
+        );
+        assert_eq!(
+            fs::read(root.join("etc/passwd")).unwrap(),
+            b"root:x:0:0::/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n"
+        );
+        assert_eq!(
+            fs::read(root.join("etc/machine-id")).unwrap(),
+            b"unique-host-machine-id\n"
+        );
+        assert!(up3[0].preserved_files.contains(&"etc/shadow".to_string()));
+        assert!(up3[0]
+            .config_notices
+            .iter()
+            .any(|n| n.contains("etc/shadow")));
+
+        // 4. Even `remove --force-remove-modified` on a package owning etc/shadow preserves it!
+        let root2 = tmp.path().join("root2");
+        init_root(&root2, false).unwrap();
+        let st_rem = tmp.path().join("rem-shadow");
+        write_file_with_mode(&st_rem.join("etc/shadow"), b"root:x\n", 0o600);
+        write_file_with_mode(&st_rem.join("usr/bin/dummy"), b"D", 0o755);
+        let fur_rem = tmp.path().join("rem-shadow.fur");
+        pack_package(
+            &st_rem,
+            &sample_info("remshadow", "1.0", 1),
+            &fur_rem,
+            None,
+            ArchiveLimits::default(),
+        )
+        .unwrap();
+        install_packages(&root2, &[fur_rem], &dev_opts, ArchiveLimits::default()).unwrap();
+        let force_rm_opts = TxOptions {
+            allow_unsigned: true,
+            force_remove_modified: true,
+            ..Default::default()
+        };
+        let rm_rep = remove_packages(&root2, &["remshadow".to_string()], &force_rm_opts).unwrap();
+        assert!(root2.join("etc/shadow").is_file());
+        assert!(!root2.join("usr/bin/dummy").exists());
+        assert!(rm_rep[0].preserved_files.contains(&"etc/shadow".to_string()));
+    }
+
+    #[test]
+    fn archive_rejects_oversized_ext_header_and_nonzero_nonregular_before_verification() {
+        use std::io::Write;
+
+        let tmp = TempDir::new().unwrap();
+
+        // Helper: compress raw tar bytes with zstd into a .fur file
+        let write_zstd_tar = |name: &str, raw_tar: &[u8]| -> std::path::PathBuf {
+            let path = tmp.path().join(name);
+            let f = fs::File::create(&path).unwrap();
+            let mut enc = zstd::stream::write::Encoder::new(f, 3).unwrap();
+            enc.write_all(raw_tar).unwrap();
+            enc.finish().unwrap();
+            path
+        };
+
+        // 1. GNU LongName ('L') declaring 128 KiB (> 64 KiB cap)
+        let mut long_hdr = tar::Header::new_gnu();
+        long_hdr.set_entry_type(tar::EntryType::GNULongName);
+        long_hdr.set_path("././@LongLink").unwrap();
+        long_hdr.set_size(128 * 1024);
+        long_hdr.set_mode(0o644);
+        long_hdr.set_cksum();
+        let mut raw_long = Vec::new();
+        raw_long.extend_from_slice(long_hdr.as_bytes());
+        raw_long.extend_from_slice(&vec![b'a'; 128 * 1024]);
+        raw_long.extend_from_slice(&[0u8; 1024]);
+        let bad_long = write_zstd_tar("oversized-longname.fur", &raw_long);
+        let err = verify_package(&bad_long, &VerifyOptions::default(), ArchiveLimits::default())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds") || err.to_string().contains("corrupt"),
+            "unexpected error: {err}"
+        );
+
+        // 2. Non-regular entry (Directory) declaring non-zero payload size (4096 bytes)
+        let mut dir_hdr = tar::Header::new_gnu();
+        dir_hdr.set_entry_type(tar::EntryType::Directory);
+        dir_hdr.set_path("data/usr").unwrap();
+        dir_hdr.set_size(4096);
+        dir_hdr.set_mode(0o755);
+        dir_hdr.set_cksum();
+        let mut raw_dir = Vec::new();
+        raw_dir.extend_from_slice(dir_hdr.as_bytes());
+        raw_dir.extend_from_slice(&vec![0u8; 4096 + 1024]);
+        let bad_dir = write_zstd_tar("nonzero-dir.fur", &raw_dir);
+        let err = verify_package(&bad_dir, &VerifyOptions::default(), ArchiveLimits::default())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("non-zero") || err.to_string().contains("corrupt"),
+            "unexpected error: {err}"
+        );
+
+        // 3. Private key creation is mode 0600 and refuses to overwrite existing key
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let priv_p = tmp.path().join("new.key");
+            let pub_p = tmp.path().join("new.pub");
+            generate_ed25519_keypair(&priv_p, &pub_p).unwrap();
+            let mode = fs::metadata(&priv_p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            assert!(generate_ed25519_keypair(&priv_p, &pub_p).is_err());
+        }
     }
 }

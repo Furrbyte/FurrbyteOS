@@ -105,8 +105,9 @@ EOF
   post)
     test -s "$IMG_PATH"
     test -s "${IMG_PATH}.sha256"
-    sfdisk -l "$IMG_PATH" | grep -q 'EFI System'
-    sfdisk -l "$IMG_PATH" | grep -q 'Linux filesystem'
+    sfdisk_out="$(sfdisk -l "$IMG_PATH")"
+    grep -q 'EFI System' <<<"$sfdisk_out"
+    grep -q 'Linux filesystem' <<<"$sfdisk_out"
     podman unshare rm -rf "$STAGE_ROOT" "$ESP_IMG" "$ROOT_IMG"
     echo "M1_IMAGE_OK=${IMG_PATH}"
     ;;

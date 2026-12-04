@@ -268,7 +268,7 @@ def run_qemu_verification(
             record("basic-commands", rc_sh == 0 and "FURRBYTE_SHELL_OK" in out_sh, f"Basic shell/coreutils OK: {out_sh.splitlines()[-1]}")
 
             rc_sf, out_sf = session.run_cmd("systemctl --failed --no-pager")
-            record("systemd-zero-failed-units", rc_sf == 0 and "0 loaded units listed" in out_sf, f"systemctl --failed -> 0 loaded units")
+            record("systemd-zero-failed-units", rc_sf == 0 and "0 loaded units listed" in out_sf, "systemctl --failed -> 0 loaded units")
 
             # Logout furuser -> login root for dmesg + real reboot
             session.send_line("exit")

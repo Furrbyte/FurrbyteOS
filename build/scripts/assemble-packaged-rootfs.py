@@ -4,26 +4,125 @@ archives and assembles a brand-new bootable Furrbyte rootfs + UEFI GPT image via
 
 from __future__ import annotations
 
-from package_versions import latest_archives
-
 import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
 import subprocess
-import sys
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+try:
+    from package_versions import latest_archives
+except ImportError:  # pragma: no cover - fallback when imported by path in tests
+    from build.scripts.package_versions import latest_archives  # type: ignore[no-redef]
+
 GENERATED_CACHES = {
     "etc/ld.so.cache",
     "var/cache/ldconfig/aux-cache",
     "usr/share/info/dir",
+}
+
+# Mutable host/account state that MUST NEVER be shipped inside any .fur package payload
+# (Issue #12 / GHSA-p39r-xc96-p6j4).
+FORBIDDEN_PAYLOAD_EXACT = frozenset({
+    "etc/machine-id",
+    "etc/passwd",
+    "etc/passwd-",
+    "etc/shadow",
+    "etc/shadow-",
+    "etc/group",
+    "etc/group-",
+    "etc/gshadow",
+    "etc/gshadow-",
+})
+
+_SYSTEMD_WANTS_RE = re.compile(r"^etc/systemd/system/[^/]+\.wants(?:/.*)?$")
+
+# Accurate SPDX license identifiers for Stage 3 / Furrbyte base packages (Issue #15).
+PACKAGE_SPDX_LICENSES: dict[str, str] = {
+    "acl": "LGPL-2.1-or-later AND GPL-2.0-or-later",
+    "attr": "LGPL-2.1-or-later AND GPL-2.0-or-later",
+    "autoconf": "GPL-3.0-or-later",
+    "automake": "GPL-2.0-or-later",
+    "bash": "GPL-3.0-or-later",
+    "bc": "BSD-2-Clause",
+    "binutils": "GPL-3.0-or-later",
+    "bison": "GPL-3.0-or-later",
+    "bzip2": "bzip2-1.0.6",
+    "coreutils": "GPL-3.0-or-later",
+    "curl": "curl",
+    "dbus": "AFL-2.1 OR GPL-2.0-or-later",
+    "diffutils": "GPL-3.0-or-later",
+    "e2fsprogs": "GPL-2.0-only AND LGPL-2.0-only",
+    "elfutils": "GPL-2.0-or-later OR LGPL-3.0-or-later",
+    "expat": "MIT",
+    "file": "BSD-2-Clause",
+    "findutils": "GPL-3.0-or-later",
+    "flex": "BSD-2-Clause",
+    "flit-core": "BSD-3-Clause",
+    "gawk": "GPL-3.0-or-later",
+    "gcc": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "gdbm": "GPL-3.0-or-later",
+    "gettext": "GPL-3.0-or-later AND LGPL-2.1-or-later",
+    "glibc": "LGPL-2.1-or-later",
+    "gmp": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+    "gperf": "GPL-3.0-or-later",
+    "grep": "GPL-3.0-or-later",
+    "grub-efi": "GPL-3.0-or-later",
+    "gzip": "GPL-3.0-or-later",
+    "iana-etc": "MIT",
+    "iproute2": "GPL-2.0-only",
+    "jinja2": "BSD-3-Clause",
+    "kbd": "GPL-2.0-or-later",
+    "kmod": "LGPL-2.1-or-later AND GPL-2.0-or-later",
+    "libcap": "BSD-3-Clause OR GPL-2.0-only",
+    "libffi": "MIT",
+    "libtool": "GPL-2.0-or-later",
+    "libxcrypt": "LGPL-2.1-or-later",
+    "lz4": "BSD-2-Clause AND GPL-2.0-or-later",
+    "m4": "GPL-3.0-or-later",
+    "make": "GPL-3.0-or-later",
+    "markupsafe": "BSD-3-Clause",
+    "meson": "Apache-2.0",
+    "mpc": "LGPL-3.0-or-later",
+    "mpfr": "LGPL-3.0-or-later",
+    "ncurses": "MIT",
+    "ninja": "Apache-2.0",
+    "openssl": "Apache-2.0",
+    "packaging": "Apache-2.0 OR BSD-2-Clause",
+    "patch": "GPL-3.0-or-later",
+    "perl": "Artistic-1.0-Perl OR GPL-1.0-or-later",
+    "pkgconf": "ISC",
+    "procps-ng": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+    "psmisc": "GPL-2.0-or-later",
+    "python": "PSF-2.0",
+    "readline": "GPL-3.0-or-later",
+    "sed": "GPL-3.0-or-later",
+    "setuptools": "MIT",
+    "shadow": "BSD-3-Clause",
+    "systemd": "LGPL-2.1-or-later",
+    "tar": "GPL-3.0-or-later",
+    "texinfo": "GPL-3.0-or-later",
+    "tzdata": "LicenseRef-Public-Domain",
+    "util-linux": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+    "wheel": "MIT",
+    "xz": "0BSD",
+    "zlib": "Zlib",
+    "zstd": "BSD-3-Clause",
+    "furrbyte-base-layout": "Apache-2.0",
+    "furrbyte-furpkg": "Apache-2.0",
+    "furrbyte-linux-kernel": "GPL-2.0-only",
+    "furrbyte-system-config": "Apache-2.0",
+    "furrbyte-seed-python": "PSF-2.0",
+    "furrbyte-seed-perl": "Artistic-1.0-Perl OR GPL-1.0-or-later",
+    "furrbyte-seed-toolchain": "GPL-3.0-or-later WITH GCC-exception-3.1",
 }
 
 EXCLUDED_PREFIXES = (
@@ -44,6 +143,9 @@ EXCLUDED_PREFIXES = (
 EXCLUDED_EXACT = {
     "dev", "proc", "sys", "run", "tmp", "sources", "build", "recipes", "tools",
     "test-sources", "rust-sources", "var/lib/furpkg", "home/tester",
+    # Do not ship M1 serial grub.cfg with hardcoded PARTUUID or default.target override (Issue #12).
+    "boot/grub/grub.cfg",
+    "etc/systemd/system/default.target",
 }
 
 def _run_rootless(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
@@ -68,8 +170,98 @@ def canonicalize_rel(raw: str) -> str:
     return rel
 
 
+def is_forbidden_payload_path(rel: str) -> bool:
+    """Return True if `rel` is forbidden host/account state (etc/machine-id, etc/shadow*, etc/passwd*, etc/group*, etc/gshadow*)."""
+    norm = rel.replace("\\", "/").lstrip("/").rstrip("/")
+    if norm in FORBIDDEN_PAYLOAD_EXACT:
+        return True
+    parts = norm.split("/")
+    if len(parts) == 2 and parts[0] == "etc":
+        base = parts[1]
+        if base.startswith(("shadow", "gshadow", "passwd", "group")):
+            return True
+    return False
+
+
+def assert_no_forbidden_payload_paths(staging: Path, pkg_name: str) -> None:
+    """Fail-closed check run immediately before packing every `.fur` archive."""
+    violations: list[str] = []
+    for dp, dns, fns in os.walk(staging, followlinks=False):
+        rel_dp = Path(dp).relative_to(staging).as_posix()
+        if rel_dp == ".":
+            rel_dp = ""
+        for entry in (*dns, *fns):
+            rel = f"{rel_dp}/{entry}" if rel_dp else entry
+            if is_forbidden_payload_path(rel):
+                violations.append(rel)
+    if violations:
+        raise RuntimeError(
+            f"Refusing to pack '{pkg_name}': forbidden mutable/account state in staging payload: {sorted(violations)}"
+        )
+
+
+def collect_etc_config_files(
+    staging: Path,
+    extra_config_files: list[str] | None = None,
+    exempt_config_files: set[str] | None = None,
+) -> list[str]:
+    """Automatically mark every non-directory path under `etc/` as a config file unless explicitly exempted."""
+    exempt = exempt_config_files or set()
+    configs: set[str] = set()
+    etc_root = staging / "etc"
+    if etc_root.is_dir() and not etc_root.is_symlink():
+        for dp, dns, fns in os.walk(etc_root, followlinks=False):
+            rel_dp = Path(dp).relative_to(staging).as_posix()
+            for d in list(dns):
+                full_d = Path(dp) / d
+                if full_d.is_symlink():
+                    rel = f"{rel_dp}/{d}"
+                    if rel not in exempt:
+                        configs.add(rel)
+                    dns.remove(d)
+            for fn in fns:
+                rel = f"{rel_dp}/{fn}"
+                if rel not in exempt:
+                    configs.add(rel)
+    for extra in extra_config_files or []:
+        norm = extra.replace("\\", "/").lstrip("/").rstrip("/")
+        if norm in exempt:
+            continue
+        cand = staging / norm
+        if (cand.is_file() or cand.is_symlink()) and not (cand.is_dir() and not cand.is_symlink()):
+            configs.add(norm)
+    return sorted(configs)
+
+
+def resolve_package_license(
+    pkg_name: str,
+    *,
+    source_licenses: dict[str, str] | None = None,
+    source_ids: list[str] | None = None,
+    existing_license: str | None = None,
+) -> str:
+    """Resolve an accurate SPDX license expression instead of defaulting to GPL-3.0-or-later."""
+    if pkg_name in PACKAGE_SPDX_LICENSES:
+        return PACKAGE_SPDX_LICENSES[pkg_name]
+    if existing_license and existing_license.strip() not in ("", "Upstream", "NOASSERTION"):
+        return existing_license.strip()
+    if source_licenses:
+        for sid in source_ids or []:
+            lic = source_licenses.get(sid, "").strip()
+            if lic and lic not in ("Upstream", "NOASSERTION"):
+                return lic
+        lic = source_licenses.get(pkg_name, "").strip()
+        if lic and lic not in ("Upstream", "NOASSERTION"):
+            return lic
+    return "NOASSERTION"
+
+
 def is_excluded(rel: str) -> bool:
     if not rel or rel in GENERATED_CACHES or rel in EXCLUDED_EXACT:
+        return True
+    if is_forbidden_payload_path(rel):
+        return True
+    if _SYSTEMD_WANTS_RE.match(rel):
         return True
     return any(rel.startswith(p) for p in EXCLUDED_PREFIXES)
 
@@ -103,7 +295,7 @@ def write_furinfo(
     name: str,
     version: str,
     description: str,
-    license_id: str = "GPL-3.0-or-later",
+    license_id: str = "NOASSERTION",
     upstream_url: str = "https://github.com/Furrbyte/FurrbyteOS",
     source_id: str = "",
     dependencies: list[str] | None = None,
@@ -177,10 +369,14 @@ def main() -> int:
             _run_rootless(["rm", "-rf", str(d)], check=True)
         d.mkdir(parents=True, exist_ok=True)
 
-    # Load M1 source versions & build plan order
+    # Load M1 source versions, SPDX licenses & build plan order
     sources_raw = tomllib.loads((repo / "bootstrap/manifests/sources.lock").read_text(encoding="utf-8"))
     ver_by_src = {
         s["id"]: str(s.get("version", "1.0")).replace(" ", "_")
+        for s in sources_raw.get("sources", [])
+    }
+    lic_by_src = {
+        s["id"]: str(s.get("license", "")).strip()
         for s in sources_raw.get("sources", [])
     }
     plan_raw = tomllib.loads((repo / "build/manifests/m1-build-plan.toml").read_text(encoding="utf-8"))
@@ -284,7 +480,23 @@ def main() -> int:
         *,
         allow_priv: bool = False,
         config_files: list[str] | None = None,
+        exempt_config_files: set[str] | None = None,
+        license_id: str | None = None,
+        source_ids: list[str] | None = None,
     ) -> Path:
+        # Fail closed if any forbidden host/account state leaked into staging (Issue #12 / GHSA-p39r-xc96-p6j4)
+        assert_no_forbidden_payload_paths(staging, name)
+        resolved_configs = collect_etc_config_files(
+            staging,
+            extra_config_files=config_files,
+            exempt_config_files=exempt_config_files,
+        )
+        resolved_license = resolve_package_license(
+            name,
+            source_licenses=lic_by_src,
+            source_ids=source_ids,
+            existing_license=license_id,
+        )
         meta = work_stage / f"{name}.furinfo.toml"
         out_fur = pkg_dir / f"{name}-{version}-1-x86_64.fur"
         write_furinfo(
@@ -292,8 +504,10 @@ def main() -> int:
             name=name,
             version=version,
             description=desc,
+            license_id=resolved_license,
+            source_id=source_ids[0] if source_ids else name,
             dependencies=[],
-            config_files=config_files,
+            config_files=resolved_configs,
         )
         cmd = [
             "pack",
@@ -314,9 +528,11 @@ def main() -> int:
             {
                 "name": name,
                 "version": version,
+                "license": resolved_license,
                 "path": str(out_fur),
                 "sha256": res["archive_sha256"],
                 "file_count": res["file_count"],
+                "config_file_count": len(resolved_configs),
                 "privileged": allow_priv,
             }
         )
@@ -404,7 +620,14 @@ def main() -> int:
         src_ids = step.get("sources", [])
         ver = ver_by_src.get(src_ids[0], "1.0") if src_ids else "1.0"
         allow_priv = sid in PRIVILEGED_PACKAGES
-        fur_p = pack_one(sid, ver, f"Furrbyte Stage 3 base package: {sid}", st_pkg, allow_priv=allow_priv)
+        fur_p = pack_one(
+            sid,
+            ver,
+            f"Furrbyte Stage 3 base package: {sid}",
+            st_pkg,
+            allow_priv=allow_priv,
+            source_ids=src_ids,
+        )
         install_order.append((fur_p, allow_priv))
 
     # 4. Pack Stage 4 kernel & system config

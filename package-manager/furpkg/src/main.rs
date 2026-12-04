@@ -15,12 +15,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+const DEFAULT_PUBKEY_REL_PATH: &str = "etc/furpkg/dev-pkg.pub";
 const DEFAULT_PUBKEY_PATH: &str = "/etc/furpkg/dev-pkg.pub";
 
 #[derive(Parser)]
 #[command(name = "furpkg", version, about = "Furrbyte Linux native package manager")]
 struct Cli {
     /// Override current UTC clock (RFC3339) for deterministic TUF expiration tests
+    #[cfg(any(test, feature = "test-clock"))]
     #[arg(long, global = true)]
     now_utc: Option<String>,
 
@@ -274,13 +276,21 @@ enum Commands {
     },
 }
 
+#[cfg(any(test, feature = "test-clock"))]
 fn resolve_now(arg: Option<&str>) -> Result<DateTime<Utc>, String> {
-    match arg {
+    let env_override = std::env::var("FURPKG_TEST_NOW_UTC").ok();
+    let effective = arg.or(env_override.as_deref());
+    match effective {
         Some(s) => DateTime::parse_from_rfc3339(s.trim())
             .map(|dt| dt.with_timezone(&Utc))
-            .map_err(|e| format!("invalid --now-utc '{s}': {e}")),
+            .map_err(|e| format!("invalid test clock '{s}': {e}")),
         None => Ok(Utc::now()),
     }
+}
+
+#[cfg(not(any(test, feature = "test-clock")))]
+fn resolve_now() -> Result<DateTime<Utc>, String> {
+    Ok(Utc::now())
 }
 
 fn load_pubkey_hex(pubkey: Option<&PathBuf>) -> Result<Option<String>, String> {
@@ -302,6 +312,7 @@ fn resolve_root(root: Option<PathBuf>, allow_live_root: bool) -> (PathBuf, bool,
 }
 
 fn resolve_pubkey_hex(
+    root: &Path,
     pubkey: Option<&PathBuf>,
     allow_unsigned: bool,
     is_default_root: bool,
@@ -309,11 +320,22 @@ fn resolve_pubkey_hex(
     if pubkey.is_some() {
         return load_pubkey_hex(pubkey);
     }
-    if !allow_unsigned && is_default_root && Path::new(DEFAULT_PUBKEY_PATH).is_file() {
+    if allow_unsigned {
+        return Ok(None);
+    }
+    let root_key = root.join(DEFAULT_PUBKEY_REL_PATH);
+    if root_key.is_file() {
+        let kf = load_key_file(&root_key).map_err(|e| e.to_string())?;
+        return Ok(Some(kf.key_hex));
+    }
+    if is_default_root && Path::new(DEFAULT_PUBKEY_PATH).is_file() {
         let kf = load_key_file(Path::new(DEFAULT_PUBKEY_PATH)).map_err(|e| e.to_string())?;
         return Ok(Some(kf.key_hex));
     }
-    Ok(None)
+    Err(format!(
+        "no trusted package public key found at {} (pass --pubkey <file> or --allow-unsigned for development)",
+        root_key.display()
+    ))
 }
 
 fn resolve_repo_name(
@@ -337,7 +359,15 @@ fn resolve_repo_name(
 }
 
 fn is_local_archive_arg(arg: &str) -> bool {
-    arg.ends_with(".fur") || Path::new(arg).is_file()
+    arg.ends_with(".fur") || arg.contains('/') || (cfg!(windows) && arg.contains('\\'))
+}
+
+fn format_inspect_signed_status(has_signature: bool, verified_with_pubkey: bool) -> &'static str {
+    match (has_signature, verified_with_pubkey) {
+        (true, true) => "verified",
+        (true, false) => "present (unverified; pass --pubkey to verify)",
+        (false, _) => "false",
+    }
 }
 
 fn print_op_summaries(res: &[PackageOpSummary], json: bool) {
@@ -419,7 +449,7 @@ fn execute_system_upgrade(
     let opts = TxOptions {
         allow_live_root: eff_live,
         allow_unsigned,
-        verifying_key_hex: resolve_pubkey_hex(pubkey.as_ref(), allow_unsigned, is_def)?,
+        verifying_key_hex: resolve_pubkey_hex(&root_path, pubkey.as_ref(), allow_unsigned, is_def)?,
         allow_privileged_bits,
         ..Default::default()
     };
@@ -434,7 +464,10 @@ fn run() -> Result<(), String> {
     if std::env::args().any(|a| a == "--json") {
         libfur::progress::set_progress_enabled(false);
     }
+    #[cfg(any(test, feature = "test-clock"))]
     let now = resolve_now(cli.now_utc.as_deref())?;
+    #[cfg(not(any(test, feature = "test-clock")))]
+    let now = resolve_now()?;
     match cli.command {
         Commands::Pack {
             staging,
@@ -477,9 +510,11 @@ fn run() -> Result<(), String> {
             pubkey,
             json,
         } => {
+            let pubkey_hex = load_pubkey_hex(pubkey.as_ref())?;
+            let verified_with_pubkey = pubkey_hex.is_some();
             let vopts = VerifyOptions {
-                allow_unsigned: allow_unsigned || pubkey.is_none(),
-                verifying_key_hex: load_pubkey_hex(pubkey.as_ref())?,
+                allow_unsigned: allow_unsigned || pubkey_hex.is_none(),
+                verifying_key_hex: pubkey_hex,
                 allow_privileged_bits: false,
             };
             let pkg = verify_package(&archive, &vopts, ArchiveLimits::default())
@@ -491,7 +526,10 @@ fn run() -> Result<(), String> {
                 println!("License: {}", pkg.info.license);
                 println!("Description: {}", pkg.info.description);
                 println!("Archive SHA-256: {}", pkg.archive_sha256);
-                println!("Signed: {}", pkg.signature.is_some());
+                println!(
+                    "Signed: {}",
+                    format_inspect_signed_status(pkg.signature.is_some(), verified_with_pubkey)
+                );
                 println!("Dependencies: {:?}", pkg.info.dependencies);
                 println!("Files ({}):", pkg.files.len());
                 for f in &pkg.files {
@@ -559,7 +597,12 @@ fn run() -> Result<(), String> {
             let opts = TxOptions {
                 allow_live_root: eff_live,
                 allow_unsigned,
-                verifying_key_hex: resolve_pubkey_hex(pubkey.as_ref(), allow_unsigned, is_def)?,
+                verifying_key_hex: resolve_pubkey_hex(
+                    &root_path,
+                    pubkey.as_ref(),
+                    allow_unsigned,
+                    is_def,
+                )?,
                 allow_privileged_bits,
                 preserve_modified: false,
                 force_remove_modified: false,
@@ -694,7 +737,12 @@ fn run() -> Result<(), String> {
                 let opts = TxOptions {
                     allow_live_root: eff_live,
                     allow_unsigned,
-                    verifying_key_hex: resolve_pubkey_hex(pubkey.as_ref(), allow_unsigned, is_def)?,
+                    verifying_key_hex: resolve_pubkey_hex(
+                        &root_path,
+                        pubkey.as_ref(),
+                        allow_unsigned,
+                        is_def,
+                    )?,
                     allow_privileged_bits,
                     preserve_modified: false,
                     force_remove_modified: false,
@@ -966,7 +1014,7 @@ fn run() -> Result<(), String> {
             let (root_path, eff_live, is_def) = resolve_root(root, allow_live_root);
             let opts = TxOptions {
                 allow_live_root: eff_live,
-                verifying_key_hex: resolve_pubkey_hex(pubkey.as_ref(), false, is_def)?,
+                verifying_key_hex: resolve_pubkey_hex(&root_path, pubkey.as_ref(), false, is_def)?,
                 ..Default::default()
             };
             let res = repo_client_install_or_upgrade(
@@ -989,5 +1037,54 @@ fn main() -> ExitCode {
             }
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_archive_arg_does_not_shadow_repo_names_in_cwd() {
+        // Even if a file named "htop" exists on disk, bare package names are NEVER local archives
+        assert!(!is_local_archive_arg("htop"));
+        assert!(!is_local_archive_arg("Cargo.toml"));
+        assert!(is_local_archive_arg("htop-3.4-1-x86_64.fur"));
+        assert!(is_local_archive_arg("./htop"));
+        assert!(is_local_archive_arg("/tmp/htop"));
+        assert!(is_local_archive_arg("dir/pkg"));
+    }
+
+    #[test]
+    fn resolve_pubkey_loads_from_explicit_root_and_fails_closed_when_missing() {
+        let base = std::env::temp_dir().join(format!("furpkg-test-pk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        // Missing key without --allow-unsigned must fail closed
+        assert!(resolve_pubkey_hex(&base, None, false, false).is_err());
+        // Missing key WITH --allow-unsigned returns Ok(None)
+        assert_eq!(resolve_pubkey_hex(&base, None, true, false).unwrap(), None);
+
+        // Key inside explicit --root's etc/furpkg/dev-pkg.pub is automatically loaded!
+        let priv_p = base.join("priv.key");
+        let pub_p = base.join("etc/furpkg/dev-pkg.pub");
+        generate_ed25519_keypair(&priv_p, &pub_p).unwrap();
+        let expected = load_key_file(&pub_p).unwrap().key_hex;
+        let resolved = resolve_pubkey_hex(&base, None, false, false).unwrap();
+        assert_eq!(resolved, Some(expected));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn inspect_signed_status_distinguishes_unverified_from_verified() {
+        assert_eq!(format_inspect_signed_status(false, false), "false");
+        assert_eq!(format_inspect_signed_status(false, true), "false");
+        assert_eq!(
+            format_inspect_signed_status(true, false),
+            "present (unverified; pass --pubkey to verify)"
+        );
+        assert_eq!(format_inspect_signed_status(true, true), "verified");
     }
 }

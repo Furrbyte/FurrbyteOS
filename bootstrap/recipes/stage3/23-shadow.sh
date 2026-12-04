@@ -21,6 +21,12 @@ case "$PHASE" in
         -e 's:/var/spool/mail:/var/mail:'                   \
         -e '/PATH=/{s@/sbin:@@;s@/bin:@@}'                  \
         -i etc/login.defs
+    # Enforce private user home directories (0700) by default (Issue #18)
+    if grep -qE '^#?[[:space:]]*HOME_MODE[[:space:]]+' etc/login.defs; then
+      sed -i -E 's/^#?[[:space:]]*HOME_MODE[[:space:]]+.*/HOME_MODE\t0700/' etc/login.defs
+    else
+      printf '\nHOME_MODE\t0700\n' >> etc/login.defs
+    fi
     ;;
   configure)
     cd "$SRC"
@@ -53,5 +59,6 @@ case "$PHASE" in
     require_executable /usr/sbin/useradd
     require_nonempty_file /etc/shadow
     require_nonempty_file /etc/gshadow
+    grep -qE '^HOME_MODE[[:space:]]+0700$' /etc/login.defs
     ;;
 esac

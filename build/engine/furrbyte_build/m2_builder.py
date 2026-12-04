@@ -26,6 +26,9 @@ from furrbyte_build.verify import compute_sha256, fetch_sources, verify_sources
 from furrbyte_build.workspace import safe_resolve_under, validate_workspace
 
 DEFAULT_M2_JOBS = 20
+DEFAULT_HARDENING_CFLAGS = "-O2 -pipe -D_FORTIFY_SOURCE=2 -fstack-clash-protection -fcf-protection=full"
+DEFAULT_HARDENING_CXXFLAGS = DEFAULT_HARDENING_CFLAGS
+DEFAULT_HARDENING_LDFLAGS = "-Wl,-z,relro,-z,now"
 _VALID_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
 _VALID_ARCHES = {"x86_64", "noarch"}
 
@@ -40,6 +43,9 @@ JOBS="$6"
 RECIPE_SCRIPT="$7"
 PHASE="$8"
 SDE="$9"
+HARDEN_CFLAGS="${10:-}"
+HARDEN_CXXFLAGS="${11:-}"
+HARDEN_LDFLAGS="${12:-}"
 
 SANDBOX_BASE="$(mktemp -d "${TMPDIR:-/tmp}/furrbyte-m2-root.XXXXXX")"
 mount -t tmpfs -o mode=0755 tmpfs "$SANDBOX_BASE"
@@ -98,6 +104,11 @@ mount -o remount,ro,bind "$SANDBOX_BASE/recipe"
 mount --bind "$BUILD_HOST" "$SANDBOX_BASE/build"
 mount --bind "$STAGING_HOST" "$SANDBOX_BASE/staging"
 
+ENV_EXTRA=()
+[ -n "$HARDEN_CFLAGS" ] && ENV_EXTRA+=("CFLAGS=$HARDEN_CFLAGS")
+[ -n "$HARDEN_CXXFLAGS" ] && ENV_EXTRA+=("CXXFLAGS=$HARDEN_CXXFLAGS")
+[ -n "$HARDEN_LDFLAGS" ] && ENV_EXTRA+=("LDFLAGS=$HARDEN_LDFLAGS")
+
 exec chroot "$SANDBOX_BASE" /usr/bin/env -i \
   HOME=/tmp \
   TMPDIR=/tmp \
@@ -112,6 +123,7 @@ exec chroot "$SANDBOX_BASE" /usr/bin/env -i \
   JOBS="$JOBS" \
   MAKEFLAGS="-j$JOBS" \
   PATH=/usr/bin:/usr/sbin \
+  "${ENV_EXTRA[@]}" \
   /bin/bash --noprofile --norc "/recipe/${RECIPE_SCRIPT}" "$PHASE"
 """
 
@@ -465,6 +477,9 @@ def build_m2_sandbox_command(
     phase: str,
     jobs: int,
     source_date_epoch: int,
+    cflags: str = DEFAULT_HARDENING_CFLAGS,
+    cxxflags: str = DEFAULT_HARDENING_CXXFLAGS,
+    ldflags: str = DEFAULT_HARDENING_LDFLAGS,
 ) -> list[str]:
     """Construct rootless offline (`--net`) read-only rootfs sandbox command."""
     return [
@@ -488,6 +503,9 @@ def build_m2_sandbox_command(
         script_name,
         phase,
         str(source_date_epoch),
+        cflags,
+        cxxflags,
+        ldflags,
     ]
 
 

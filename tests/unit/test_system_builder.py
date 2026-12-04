@@ -11,12 +11,12 @@ import pytest
 
 from furrbyte_build.manifest import load_build_plan, load_sources_lock, validate_manifests
 from furrbyte_build.system_builder import (
+    DEFAULT_HARDENING_CFLAGS,
+    DEFAULT_HARDENING_LDFLAGS,
     STAGE2_NAME,
-    STAGE2_RECIPES,
+    STAGE3_HARDENING_EXEMPT,
     STAGE3_NAME,
-    STAGE3_RECIPES,
     STAGE4_NAME,
-    STAGE4_RECIPES,
     STAGE_RECIPES,
     STAGE_STATE_SUBDIRS,
     _CHROOT_ENTER_SCRIPT,
@@ -82,13 +82,27 @@ def test_build_chroot_command_enforces_rootless_mounts_and_clean_path(tmp_path: 
         "build",
         16,
     )
-    assert cmd[:6] == ["podman", "unshare", "unshare", "--mount", "--pid", "--fork"]
+    assert cmd[:7] == ["podman", "unshare", "unshare", "--mount", "--pid", "--net", "--fork"]
+    assert "--net" in cmd[:8]
     assert "mode=0755 tmpfs \"$LFS/dev\"" in _CHROOT_ENTER_SCRIPT
     assert "mode=0755 tmpfs \"$LFS/run\"" in _CHROOT_ENTER_SCRIPT
     assert "mode=1777,nosuid,nodev tmpfs \"$LFS/dev/shm\"" in _CHROOT_ENTER_SCRIPT
     assert "remount,ro,bind \"$LFS/sources\"" in _CHROOT_ENTER_SCRIPT
     assert "PATH=/usr/bin:/usr/sbin" in _CHROOT_ENTER_SCRIPT
     assert "/recipes/01-gettext-temp.sh" in cmd
+
+    hardened_cmd = build_chroot_command(
+        tmp_path / "ws",
+        tmp_path / "recipes",
+        tmp_path / "build",
+        "23-shadow.sh",
+        "build",
+        16,
+        hardening=True,
+    )
+    assert DEFAULT_HARDENING_CFLAGS in hardened_cmd
+    assert DEFAULT_HARDENING_LDFLAGS in hardened_cmd
+    assert {"glibc", "gcc", "grub-efi"} <= STAGE3_HARDENING_EXEMPT
 
 
 def test_diff_rootfs_snapshots_tracks_added_modified_and_removed() -> None:

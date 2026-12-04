@@ -6,18 +6,40 @@ Supports deterministic timestamps via --source-date-epoch for reproducible ISO b
 """
 from __future__ import annotations
 
-from package_versions import latest_archives
-
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
+import platform
 import shlex
 import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    from package_versions import latest_archives
+except ImportError:  # pragma: no cover - fallback when imported by path in tests
+    from build.scripts.package_versions import latest_archives  # type: ignore[no-redef]
+
+PUBLIC_CERT_STORE_PREFIXES = (
+    "etc/ssl/certs",
+    "usr/share/ca-certificates",
+    "usr/lib/ssl",
+    "etc/ca-certificates",
+)
+
+PRIVATE_KEY_GLOBS = (
+    "*.key",
+    "*.priv",
+    "*.sec",
+    "ssh_host_*_key",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -32,17 +54,126 @@ def run_cmd(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = 
     return subprocess.run(cmd, env=env, text=True, check=check)
 
 
-def verify_no_private_keys(live_root: Path) -> None:
-    roots = [str(live_root / d) for d in ("etc", "root", "home")]
-    # find reports traversal failures on its own exit status, including unreadable trees.
-    names = subprocess.run(
-        ["podman", "unshare", "find", *roots, "-type", "f", "(",
-         "-name", "*.key", "-o", "-name", "*.priv", "-o", "-name", "*.sec",
-         "-o", "-name", "id_ed25519", "-o", "-name", "id_rsa", "-o", "-name", "ssh_host_*_key",
-         ")", "-print0", "-quit"], check=True, stdout=subprocess.PIPE,
-    )
-    if names.stdout:
-        raise RuntimeError("Private key found in staged Live ISO")
+def _is_under_public_cert_store(rel_posix: str) -> bool:
+    norm = rel_posix.lstrip("/")
+    return any(norm == p or norm.startswith(p + "/") for p in PUBLIC_CERT_STORE_PREFIXES)
+
+
+def _is_public_cert_only_pem(path: Path) -> bool:
+    """Return True only if a .pem file contains public certificate blocks and zero private-key markers."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if b"PRIVATE KEY" in data:
+        return False
+    return b"-----BEGIN CERTIFICATE-----" in data or b"-----BEGIN TRUSTED CERTIFICATE-----" in data
+
+
+def scan_live_rootfs_private_keys(live_root: Path) -> list[str]:
+    """Scan the entire staged live rootfs for private key files, excluding public CA cert stores."""
+    found: list[str] = []
+    for dp, dns, fns in os.walk(live_root, followlinks=False):
+        rel_dp = Path(dp).relative_to(live_root).as_posix()
+        if rel_dp == ".":
+            rel_dp = ""
+        # Prune public cert stores and virtual mountpoints
+        pruned: list[str] = []
+        for d in sorted(dns):
+            rel_d = f"{rel_dp}/{d}" if rel_dp else d
+            if rel_d in ("proc", "sys", "dev") or _is_under_public_cert_store(rel_d):
+                continue
+            pruned.append(d)
+        dns[:] = pruned
+        for fn in sorted(fns):
+            full = Path(dp) / fn
+            if full.is_symlink():
+                continue
+            rel_f = f"{rel_dp}/{fn}" if rel_dp else fn
+            if _is_under_public_cert_store(rel_f):
+                continue
+            if any(fnmatch.fnmatch(fn, pat) for pat in PRIVATE_KEY_GLOBS):
+                found.append(rel_f)
+            elif fnmatch.fnmatch(fn, "*.pem"):
+                if not _is_public_cert_only_pem(full):
+                    found.append(rel_f)
+    return found
+
+
+def is_machine_id_sanitized(live_root: Path) -> bool:
+    """Return True iff etc/machine-id is absent, empty, or 'uninitialized'."""
+    mid = live_root / "etc" / "machine-id"
+    if not mid.exists() and not mid.is_symlink():
+        return True
+    if mid.is_symlink():
+        return False
+    content = mid.read_bytes().strip()
+    return content in (b"", b"uninitialized")
+
+
+def compute_live_build_id(epoch: int, kernel_rel: str, sqfs_sha256: str, package_names: list[str]) -> str:
+    """Compute a deterministic Live ISO build ID embedded as /.furrbyte-build-id."""
+    h = hashlib.sha256()
+    h.update(f"epoch={epoch}\nkernel={kernel_rel}\nsqfs={sqfs_sha256}\n".encode("utf-8"))
+    for name in sorted(package_names):
+        h.update(f"pkg={name}\n".encode("utf-8"))
+    return h.hexdigest()[:32]
+
+
+def verify_no_private_keys(live_root: Path) -> list[str]:
+    """Scan entire live rootfs (under podman unshare when needed on Linux) and return any private key paths."""
+    if platform.system() == "Linux" and hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("podman"):
+        helper = (
+            "import fnmatch, json, os, sys; from pathlib import Path\n"
+            f"CERT_PREFIXES = {PUBLIC_CERT_STORE_PREFIXES!r}\n"
+            f"KEY_GLOBS = {PRIVATE_KEY_GLOBS!r}\n"
+            "root = Path(sys.argv[1])\n"
+            "def is_cert_dir(r): return any(r == p or r.startswith(p + '/') for p in CERT_PREFIXES)\n"
+            "found = []\n"
+            "for dp, dns, fns in os.walk(root, followlinks=False):\n"
+            "  rel_dp = Path(dp).relative_to(root).as_posix()\n"
+            "  if rel_dp == '.': rel_dp = ''\n"
+            "  dns[:] = [d for d in sorted(dns) if (f'{rel_dp}/{d}' if rel_dp else d) not in ('proc','sys','dev') and not is_cert_dir(f'{rel_dp}/{d}' if rel_dp else d)]\n"
+            "  for fn in sorted(fns):\n"
+            "    full = Path(dp) / fn\n"
+            "    if full.is_symlink(): continue\n"
+            "    rel_f = f'{rel_dp}/{fn}' if rel_dp else fn\n"
+            "    if is_cert_dir(rel_f): continue\n"
+            "    if any(fnmatch.fnmatch(fn, g) for g in KEY_GLOBS):\n"
+            "      found.append(rel_f)\n"
+            "    elif fnmatch.fnmatch(fn, '*.pem'):\n"
+            "      data = full.read_bytes()\n"
+            "      if b'PRIVATE KEY' in data or (b'-----BEGIN CERTIFICATE-----' not in data and b'-----BEGIN TRUSTED CERTIFICATE-----' not in data):\n"
+            "        found.append(rel_f)\n"
+            "sys.stdout.write(json.dumps(found))\n"
+        )
+        proc = subprocess.run(
+            ["podman", "unshare", sys.executable, "-c", helper, str(live_root)],
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        return list(json.loads(proc.stdout))
+    return scan_live_rootfs_private_keys(live_root)
+
+
+def check_machine_id_sanitized(live_root: Path) -> bool:
+    """Verify etc/machine-id is sanitized (using podman unshare on Linux when non-root)."""
+    if platform.system() == "Linux" and hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("podman"):
+        helper = (
+            "import sys; from pathlib import Path\n"
+            "mid = Path(sys.argv[1]) / 'etc' / 'machine-id'\n"
+            "ok = (not mid.exists() and not mid.is_symlink()) or (not mid.is_symlink() and mid.read_bytes().strip() in (b'', b'uninitialized'))\n"
+            "sys.stdout.write('1' if ok else '0')\n"
+        )
+        proc = subprocess.run(
+            ["podman", "unshare", sys.executable, "-c", helper, str(live_root)],
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        return proc.stdout.strip() == "1"
+    return is_machine_id_sanitized(live_root)
 
 
 def discover_kernel_release(boot_dir: Path) -> str:
@@ -161,8 +292,14 @@ def main() -> int:
         check=True,
     )
 
-    verify_no_private_keys(live_root)
-    private_keys_present = False
+    found_private_keys = verify_no_private_keys(live_root)
+    private_keys_present = bool(found_private_keys)
+    if private_keys_present:
+        raise RuntimeError(f"Private key(s) found in staged Live ISO: {found_private_keys[:10]}")
+    sanitized_machine_id = check_machine_id_sanitized(live_root)
+    if not sanitized_machine_id:
+        raise RuntimeError("Non-empty /etc/machine-id found in staged Live ISO")
+    installer_sha256 = sha256_file(args.installer_bin.resolve())
 
     kernel_rel = (
         discover_kernel_release(live_root / "boot")
@@ -180,7 +317,7 @@ def main() -> int:
         fp for pdir in args.packages_dir for fp in sorted(pdir.resolve().glob("*.fur"))
     )
 
-    for pkg_name, fp in sorted(latest_by_pkg.items()):
+    for _pkg_name, fp in sorted(latest_by_pkg.items()):
         shutil.copy2(fp, iso_tree / "packages" / fp.name)
     print(f"[M9] Embedded {len(latest_by_pkg)} signed .fur packages onto ISO /packages/ (kernel={kernel_rel}).", flush=True)
 
@@ -215,6 +352,12 @@ def main() -> int:
         check=True,
     )
 
+    # Embed deterministic .furrbyte-build-id matching this exact Live ISO build so initramfs
+    # can verify ISO identity on multi-ISO sticks (Issue #15).
+    sqfs_sha = sha256_file(sqfs_out)
+    build_id = compute_live_build_id(epoch, kernel_rel, sqfs_sha, [fp.name for fp in latest_by_pkg.values()])
+    (iso_tree / ".furrbyte-build-id").write_text(build_id + "\n", encoding="utf-8", newline="\n")
+
     # Build GRUB UEFI config (Normal Live + Recovery / Rescue mode) and El Torito EFI boot image
     grub_cfg = iso_tree / "boot" / "grub" / "grub.cfg"
     grub_cfg.write_text(
@@ -227,13 +370,13 @@ def main() -> int:
         'menuentry "Furrbyte Linux Live (UEFI)" {\n'
         "    search --no-floppy --label --set=root FURRBYTE_LIVE\n"
         '    echo "GRUB: Booting Furrbyte Linux Live ISO..."\n'
-        "    linux /live/vmlinuz furrbyte.live=1 console=ttyS0,115200n8 console=tty0 systemd.show_status=true lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
+        f"    linux /live/vmlinuz furrbyte.live=1 furrbyte.build_id={build_id} console=ttyS0,115200n8 console=tty0 systemd.show_status=true lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
         "    initrd /live/initramfs.img\n"
         "}\n\n"
         'menuentry "Furrbyte Linux Recovery / Rescue Shell" {\n'
         "    search --no-floppy --label --set=root FURRBYTE_LIVE\n"
         '    echo "GRUB: Booting Furrbyte Linux Recovery Mode..."\n'
-        "    linux /live/vmlinuz furrbyte.live=1 systemd.unit=rescue.target console=ttyS0,115200n8 console=tty0 lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
+        f"    linux /live/vmlinuz furrbyte.live=1 furrbyte.build_id={build_id} systemd.unit=rescue.target console=ttyS0,115200n8 console=tty0 lsm=landlock,lockdown,yama,integrity,apparmor apparmor=1\n"
         "    initrd /live/initramfs.img\n"
         "}\n",
         encoding="utf-8",
@@ -324,12 +467,14 @@ def main() -> int:
         "schema_version": 1,
         "built_at_utc": datetime.now(timezone.utc).isoformat(),
         "source_date_epoch": epoch,
+        "build_id": build_id,
         "iso_path": str(out_iso),
         "iso_sha256": iso_sha,
         "iso_size_bytes": iso_size,
         "kernel_release": kernel_rel,
+        "installer_sha256": installer_sha256,
         "embedded_packages_count": len(latest_by_pkg),
-        "sanitized_machine_id": True,
+        "sanitized_machine_id": sanitized_machine_id,
         "private_keys_present": private_keys_present,
         "live_autologin": True,
     }

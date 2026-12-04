@@ -21,7 +21,7 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 JOBS="${JOBS:-$(nproc)}"
-OFFLINE_NET="${AUDIT_OFFLINE_NET:-0}"
+OFFLINE_NET="${AUDIT_OFFLINE_NET:-1}"
 AUDIT_BUILD="${WORKSPACE}/build/m1-audit"
 mkdir -p "$AUDIT_BUILD" "${WORKSPACE}/logs/m1-audit" "${WORKSPACE}/artifacts/m1-audit" "${WORKSPACE}/rust-sources" "${WORKSPACE}/test-sources"
 

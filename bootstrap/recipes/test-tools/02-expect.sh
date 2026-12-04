@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # LFS 13.0-systemd Chapter 8.7: Expect-5.45.4 (installed only into isolated audit rootfs copy)
-python3 -c 'from pty import spawn; spawn(["echo", "ok"])' | grep -q 'ok'
+pty_out="$(python3 -c 'from pty import spawn; spawn(["echo", "ok"])')"
+grep -q 'ok' <<<"$pty_out"
 
 SRC="${AUDIT_BUILD_DIR}/expect5.45.4"
 rm -rf "$SRC"

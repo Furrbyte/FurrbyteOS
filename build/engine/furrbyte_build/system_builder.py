@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import platform
 import re
-import shlex
 import shutil
 import tempfile
 import subprocess
@@ -50,6 +48,12 @@ STAGE2_NAME = "chroot-temp-tools"
 STAGE3_NAME = "base-system"
 STAGE4_NAME = "kernel-boot"
 DEFAULT_CHROOT_JOBS = 20
+
+DEFAULT_HARDENING_CFLAGS = "-O2 -pipe -D_FORTIFY_SOURCE=2 -fstack-clash-protection -fcf-protection=full"
+DEFAULT_HARDENING_CXXFLAGS = DEFAULT_HARDENING_CFLAGS
+DEFAULT_HARDENING_LDFLAGS = "-Wl,-z,relro,-z,now"
+# Low-level toolchain/freestanding steps manage their own hardening/flags directly.
+STAGE3_HARDENING_EXEMPT: frozenset[str] = frozenset({"glibc", "gcc", "grub-efi"})
 
 STAGE_STATE_SUBDIRS: dict[str, str] = {
     STAGE2_NAME: "stage2",
@@ -181,6 +185,9 @@ RECIPES_HOST="$4"
 JOBS="$5"
 RECIPE_IN_CHROOT="$6"
 PHASE="$7"
+HARDEN_CFLAGS="${8:-}"
+HARDEN_CXXFLAGS="${9:-}"
+HARDEN_LDFLAGS="${10:-}"
 
 for d in dev proc sys run sources build recipes; do
   mkdir -p "$LFS/$d"
@@ -208,6 +215,11 @@ mount --bind "$BUILD_HOST" "$LFS/build"
 mount --bind "$RECIPES_HOST" "$LFS/recipes"
 mount -o remount,ro,bind "$LFS/recipes"
 
+ENV_EXTRA=()
+[ -n "$HARDEN_CFLAGS" ] && ENV_EXTRA+=("CFLAGS=$HARDEN_CFLAGS")
+[ -n "$HARDEN_CXXFLAGS" ] && ENV_EXTRA+=("CXXFLAGS=$HARDEN_CXXFLAGS")
+[ -n "$HARDEN_LDFLAGS" ] && ENV_EXTRA+=("LDFLAGS=$HARDEN_LDFLAGS")
+
 exec chroot "$LFS" /usr/bin/env -i \
   HOME=/root \
   TMPDIR=/tmp \
@@ -220,6 +232,7 @@ exec chroot "$LFS" /usr/bin/env -i \
   JOBS="$JOBS" \
   MAKEFLAGS="-j$JOBS" \
   PATH=/usr/bin:/usr/sbin \
+  "${ENV_EXTRA[@]}" \
   /bin/bash --noprofile --norc "$RECIPE_IN_CHROOT" "$PHASE"
 """
 
@@ -232,8 +245,10 @@ def build_chroot_command(
     phase: str,
     jobs: int,
     source_dir: Path | None = None,
+    *,
+    hardening: bool = False,
 ) -> list[str]:
-    """Construct the rootless `podman unshare` + private mount/pid ns + `chroot` command."""
+    """Construct the rootless `podman unshare` + private mount/pid/net ns + `chroot` command."""
     ws = workspace.resolve()
     lfs_root = ws / "rootfs"
     rdir = recipes_dir.resolve()
@@ -243,12 +258,13 @@ def build_chroot_command(
     else:
         recipes_mount = rdir
         recipe_in_chroot = f"/recipes/{recipe_filename}"
-    return [
+    cmd = [
         "podman",
         "unshare",
         "unshare",
         "--mount",
         "--pid",
+        "--net",
         "--fork",
         "bash",
         "-c",
@@ -262,6 +278,9 @@ def build_chroot_command(
         recipe_in_chroot,
         phase,
     ]
+    if hardening:
+        cmd.extend([DEFAULT_HARDENING_CFLAGS, DEFAULT_HARDENING_CXXFLAGS, DEFAULT_HARDENING_LDFLAGS])
+    return cmd
 
 
 def _host_unshare_rm_tree(target: Path) -> None:
@@ -869,7 +888,17 @@ def build_stage(
                             "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                         }
                     else:
-                        cmd = build_chroot_command(ws, recipes_dir, step_build_dir, rpath.name, phase, jobs, Path(inputs_dir))
+                        use_hardening = stage == STAGE3_NAME and sid not in STAGE3_HARDENING_EXEMPT
+                        cmd = build_chroot_command(
+                            ws,
+                            recipes_dir,
+                            step_build_dir,
+                            rpath.name,
+                            phase,
+                            jobs,
+                            Path(inputs_dir),
+                            hardening=use_hardening,
+                        )
                         run_env = None
                         if sid == "linux-kernel" and phase == "configure" and kernel_frag.is_file():
                             shutil.copy2(kernel_frag, step_build_dir / "m1-x86_64.config")

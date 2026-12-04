@@ -40,12 +40,14 @@ ApplicationWindow {
                                                  && (selectedMode !== "use-partition" || selectedRootPath().length > 0)
                                                  && (selectedMode !== "alongside" || hasAlongsideSpace))
 
+    readonly property string selectedLocale: isRu ? "ru_RU.UTF-8" : "en_US.UTF-8"
     readonly property string effectiveLuksPass: samePassCheck.checked ? userPassField.text : passField.text
     readonly property bool userPassMatch: userPassField.text.length >= 1 && userPassField.text === userPassConfirmField.text
     readonly property bool luksPassValid: /^[\x20-\x7e]{8,511}$/.test(effectiveLuksPass)
                                           && (samePassCheck.checked || passField.text === passConfirmField.text)
+    readonly property bool hostValid: /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(hostField.text.trim())
     readonly property bool accountValid: userField.text.trim().length >= 1
-                                         && hostField.text.trim().length >= 1
+                                         && hostValid
                                          && userPassMatch && luksPassValid
     readonly property bool diskValid: selectedDevice.length > 0 && selectedSerial.length > 0
                                       && selectedSizeBytes.length > 0 && dualBootPartsValid
@@ -171,6 +173,7 @@ ApplicationWindow {
         contentItem: Label {
             id: confirmLabel
             focus: true
+            textFormat: Text.PlainText
             wrapMode: Text.Wrap
             text: selectedMode === "alongside"
                   ? t("Furrbyte Linux will be installed safely into unallocated free space on " + selectedDriveLabel + ".\n\nWindows and all your personal files stay untouched. At startup you can choose Furrbyte Linux or Windows.",
@@ -189,7 +192,7 @@ ApplicationWindow {
                 selectedDevice, selectedSerial, selectedSizeBytes,
                 selectedMode, selectedEspPath(), selectedRootPath(),
                 hostField.text.trim(), userField.text.trim(), userPassField.text,
-                tzCombo.currentText, effectiveLuksPass,
+                tzCombo.currentText, selectedLocale, effectiveLuksPass,
                 pkgsField.text, pubField.text, false
             );
         }
@@ -315,6 +318,7 @@ ApplicationWindow {
                                 text: installerBridge.diskSummary.length > 0
                                       ? installerBridge.diskSummary
                                       : t("Inspecting drive layout...", "Анализ разметки диска...")
+                                textFormat: Text.PlainText
                                 color: "#dce2e8"
                                 font.pixelSize: 12
                                 wrapMode: Text.Wrap
@@ -340,12 +344,21 @@ ApplicationWindow {
                                         horizontalAlignment: Text.AlignHCenter
                                         elide: Text.ElideRight
                                         text: width >= 54 ? modelData.sizeText : ""
+                                        textFormat: Text.PlainText
                                         font.pixelSize: 10
                                         font.bold: true
                                         color: "#ffffff"
                                     }
-                                    ToolTip.visible: segMouse.containsMouse
-                                    ToolTip.text: modelData.label
+                                    ToolTip {
+                                        id: segTip
+                                        visible: segMouse.containsMouse
+                                        text: modelData.label
+                                        contentItem: Label {
+                                            text: segTip.text
+                                            textFormat: Text.PlainText
+                                            color: "#eff0f1"
+                                        }
+                                    }
                                     MouseArea { id: segMouse; anchors.fill: parent; hoverEnabled: true }
                                 }
                             }
@@ -359,7 +372,7 @@ ApplicationWindow {
                                 delegate: Row {
                                     spacing: 5
                                     Rectangle { width: 10; height: 10; radius: 2; anchors.verticalCenter: parent.verticalCenter; color: segColor(modelData.kind) }
-                                    Label { text: modelData.label; font.pixelSize: 11; color: "#b6bec7" }
+                                    Label { text: modelData.label; textFormat: Text.PlainText; font.pixelSize: 11; color: "#b6bec7" }
                                 }
                             }
                         }
@@ -735,6 +748,7 @@ ApplicationWindow {
 
                         Label {
                             text: t("Drive: ", "Диск: ") + selectedDriveLabel
+                            textFormat: Text.PlainText
                             font.bold: true
                             color: "#eff0f1"
                             wrapMode: Text.Wrap
@@ -749,13 +763,15 @@ ApplicationWindow {
                                          "Режим: Установка только в раздел " + selectedRootPath() + " (остальные разделы не трогаются).")
                                      : t("Mode: Erase entire drive (ALL existing data and Windows on this drive will be wiped).",
                                          "Режим: Полная очистка всего диска (ВСЕ данные и ОС на этом диске будут удалены)."))
+                            textFormat: Text.PlainText
                             color: selectedMode === "wipe-disk" ? "#f1948a" : "#abebc6"
                             font.bold: true
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
                         Label {
-                            text: t("Account: ", "Учётная запись: ") + userField.text + " @" + hostField.text + " (" + tzCombo.currentText + ")"
+                            text: t("Account: ", "Учётная запись: ") + userField.text + " @" + hostField.text + " (" + tzCombo.currentText + ", " + selectedLocale + ")"
+                            textFormat: Text.PlainText
                             color: "#cfd5dc"
                         }
                         Label {
@@ -790,7 +806,7 @@ ApplicationWindow {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
-                            Label { text: "Serial: " + selectedSerial + " | Bytes: " + selectedSizeBytes; font.pixelSize: 11; color: "#9aa4ae"; Layout.fillWidth: true }
+                            Label { text: "Serial: " + selectedSerial + " | Bytes: " + selectedSizeBytes; textFormat: Text.PlainText; font.pixelSize: 11; color: "#9aa4ae"; Layout.fillWidth: true }
                             TextField { id: pkgsField; visible: false; text: "/run/furrbyte-live/packages" }
                             TextField { id: pubField; visible: false; text: "/etc/furpkg/dev-pkg.pub" }
                             Button {
@@ -800,7 +816,7 @@ ApplicationWindow {
                                     selectedDevice, selectedSerial, selectedSizeBytes,
                                     selectedMode, selectedEspPath(), selectedRootPath(),
                                     hostField.text.trim(), userField.text.trim(), userPassField.text,
-                                    tzCombo.currentText, effectiveLuksPass,
+                                    tzCombo.currentText, selectedLocale, effectiveLuksPass,
                                     pkgsField.text, pubField.text
                                 )
                             }
@@ -811,7 +827,7 @@ ApplicationWindow {
                                     selectedDevice, selectedSerial, selectedSizeBytes,
                                     selectedMode, selectedEspPath(), selectedRootPath(),
                                     hostField.text.trim(), userField.text.trim(), userPassField.text,
-                                    tzCombo.currentText, effectiveLuksPass,
+                                    tzCombo.currentText, selectedLocale, effectiveLuksPass,
                                     pkgsField.text, pubField.text, true
                                 )
                             }
@@ -821,6 +837,7 @@ ApplicationWindow {
                             Layout.fillHeight: true
                             TextArea {
                                 readOnly: true
+                                textFormat: TextEdit.PlainText
                                 text: installerBridge.planJson
                                 font.family: "monospace"
                                 font.pixelSize: 11
@@ -855,6 +872,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
                     font.pixelSize: 13
                     color: "#cfd5dc"
                     text: installerBridge.installSucceeded
@@ -900,6 +918,7 @@ ApplicationWindow {
                     visible: showInstallLog
                     TextArea {
                         readOnly: true
+                        textFormat: TextEdit.PlainText
                         text: installerBridge.planJson
                         font.family: "monospace"
                         font.pixelSize: 11
@@ -922,6 +941,7 @@ ApplicationWindow {
                 text: currentStep === 0 && !diskValid
                       ? t("Choose a valid target/mode above to continue.", "Выберите подходящий диск или режим установки выше.")
                       : installerBridge.statusText
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 font.pixelSize: 12
                 color: "#9aa4ae"

@@ -10,6 +10,71 @@ Kirigami.ApplicationWindow {
     visible: true
     title: "Furrbyte Software Center"
 
+    onClosing: function(close) {
+        if (furpkgBridge.privilegedBusy) {
+            close.accepted = false
+            furpkgBridge.notifyBusyCloseBlocked()
+        }
+    }
+
+    Dialog {
+        id: removeConfirmDialog
+        property string pendingPackageName: ""
+        title: qsTr("Confirm Package Removal")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(root.width - 64, 440)
+        closePolicy: Popup.CloseOnEscape
+
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Label {
+                text: qsTr("Are you sure you want to remove the following package?")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Label {
+                text: removeConfirmDialog.pendingPackageName
+                textFormat: Text.PlainText
+                font.bold: true
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Label {
+                text: qsTr("Removing system or essential packages may affect system stability.")
+                textFormat: Text.PlainText
+                opacity: 0.8
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+        }
+
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Cancel")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            Button {
+                text: qsTr("Remove Package")
+                enabled: !furpkgBridge.busy && removeConfirmDialog.pendingPackageName.length > 0
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+
+        onAccepted: {
+            const pkg = pendingPackageName
+            pendingPackageName = ""
+            if (pkg.length > 0) {
+                furpkgBridge.removePackage(pkg)
+            }
+        }
+
+        onRejected: {
+            pendingPackageName = ""
+        }
+    }
+
     pageStack.initialPage: Kirigami.Page {
         id: packagePage
         title: qsTr("Packages")
@@ -99,12 +164,15 @@ Kirigami.ApplicationWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             Label {
-                                text: packagePage.browsing ? modelData.name
-                                    : modelData.name + "  (" + modelData.version + "-" + modelData.release + ")"
+                                text: packagePage.browsing
+                                    ? (modelData.name || "")
+                                    : (modelData.name || "") + "  (" + (modelData.version || "") + "-" + (modelData.release || "") + ")"
+                                textFormat: Text.PlainText
                                 font.bold: true
                             }
                             Label {
                                 text: modelData.description || ""
+                                textFormat: Text.PlainText
                                 opacity: 0.75
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
@@ -129,16 +197,30 @@ Kirigami.ApplicationWindow {
                             text: "Remove"
                             visible: !packagePage.browsing
                             enabled: !furpkgBridge.busy
-                            onClicked: furpkgBridge.removePackage(modelData.name)
+                            onClicked: {
+                                removeConfirmDialog.pendingPackageName = modelData.name || ""
+                                removeConfirmDialog.open()
+                            }
                         }
                     }
                 }
             }
 
-            Label {
+            RowLayout {
                 Layout.fillWidth: true
-                text: furpkgBridge.lastStatus
-                wrapMode: Text.Wrap
+                spacing: 8
+                BusyIndicator {
+                    running: furpkgBridge.busy
+                    visible: furpkgBridge.busy
+                    implicitWidth: 24
+                    implicitHeight: 24
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: furpkgBridge.lastStatus
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                }
             }
         }
     }

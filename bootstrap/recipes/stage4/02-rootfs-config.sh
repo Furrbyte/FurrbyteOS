@@ -14,11 +14,11 @@ case "$PHASE" in
     ;;
   configure)
     require_executable /usr/sbin/useradd
-    require_executable /usr/sbin/chpasswd
+    require_executable /usr/bin/passwd
     require_executable /usr/bin/systemctl
     ;;
   build)
-    mkdir -p /boot/efi /boot/grub /etc/systemd/system/getty.target.wants /home
+    mkdir -p /boot/efi /boot/grub /usr/lib/systemd/system-preset /home
     ;;
   install)
     cat > /etc/os-release << "EOF"
@@ -72,7 +72,18 @@ EOF
     # Ensure /sbin/init points cleanly to systemd
     ln -sfv ../lib/systemd/systemd /usr/sbin/init
 
-    # Create primary unprivileged user (UID 1000) and set non-empty M1 passwords
+    # Remove leftover Stage 2 bootstrap test account (Issue #18)
+    if getent passwd tester >/dev/null 2>&1; then
+      userdel -r tester 2>/dev/null || userdel tester || true
+    fi
+    if getent group tester >/dev/null 2>&1; then
+      groupdel tester 2>/dev/null || true
+    fi
+    rm -rf /home/tester
+
+    # Create primary unprivileged user (UID 1000) with locked accounts; never bake public
+    # build-time passwords into packaged rootfs (Issue #12 / GHSA-p39r-xc96-p6j4).
+    # Live ISO autologin and the installer configure final user/root credentials.
     if ! getent group furuser >/dev/null 2>&1; then
       groupadd -g 1000 furuser
     fi
@@ -80,22 +91,26 @@ EOF
       useradd -m -u 1000 -g 1000 -G users -s /bin/bash furuser
     fi
     chown -R 1000:1000 /home/furuser
-    chmod 0750 /home/furuser
+    chmod 0700 /home/furuser
 
-    printf 'root:furrbyte-root\nfuruser:furrbyte\n' | chpasswd
     pwconv
     grpconv
+    passwd -l root
+    passwd -l furuser
 
-    # Ensure clean console/serial login and fast offline boot under QEMU
-    ln -sfv /usr/lib/systemd/system/getty@.service /etc/systemd/system/getty.target.wants/getty@tty1.service
-    ln -sfv /usr/lib/systemd/system/serial-getty@.service /etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service
-    ln -sfv /usr/lib/systemd/system/multi-user.target /etc/systemd/system/default.target
-    systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true
-    systemctl disable systemd-time-wait-sync.service 2>/dev/null || true
+    # Use systemd presets rather than baking /etc/systemd/system/*.wants symlinks,
+    # and do NOT enable serial-getty@ttyS0 or force multi-user.target (Issues #12, #15, #18).
+    rm -f /etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service \
+          /etc/systemd/system/default.target
+    cat > /usr/lib/systemd/system-preset/80-furrbyte.preset << "EOF"
+enable getty@tty1.service
+disable serial-getty@ttyS0.service
+disable systemd-networkd-wait-online.service
+disable systemd-time-wait-sync.service
+EOF
 
-    if [ ! -s /etc/machine-id ]; then
-      systemd-machine-id-setup
-    fi
+    # Leave /etc/machine-id absent so systemd generates a unique per-install ID on first boot (Issue #12)
+    rm -f /etc/machine-id
     mkdir -pv /var/lib/dbus
     ln -sfv /etc/machine-id /var/lib/dbus/machine-id
 
@@ -123,10 +138,16 @@ EOF
   post)
     require_nonempty_file /etc/os-release
     require_nonempty_file /etc/fstab
-    require_nonempty_file /etc/machine-id
+    test ! -s /etc/machine-id
+    test ! -e /etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service
+    test ! -e /etc/systemd/system/default.target
+    ! getent passwd tester >/dev/null 2>&1
+    ! getent group tester >/dev/null 2>&1
+    require_nonempty_file /usr/lib/systemd/system-preset/80-furrbyte.preset
     require_nonempty_file /boot/grub/grub.cfg
     require_nonempty_file /boot/efi-bootx64.efi
     test -x /sbin/init
-    id -u furuser | grep -qx '1000'
+    furuser_uid="$(id -u furuser)"
+    grep -qx '1000' <<<"$furuser_uid"
     ;;
 esac

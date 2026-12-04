@@ -18,7 +18,7 @@ case "$PHASE" in
     ./configure \
       --prefix=/usr \
       --disable-static \
-      --with-gcc-arch=native
+      --with-gcc-arch=x86-64
     ;;
   build)
     cd "$SRC"

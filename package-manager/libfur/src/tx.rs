@@ -16,6 +16,24 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// Mutable host-identity and account-database files that must never be deleted or
+/// silently overwritten by package upgrades or removals (defense-in-depth for GHSA-p39r / #12).
+pub const PROTECTED_SYSTEM_STATE_FILES: &[&str] = &[
+    "etc/passwd",
+    "etc/shadow",
+    "etc/group",
+    "etc/gshadow",
+    "etc/passwd-",
+    "etc/group-",
+    "etc/shadow-",
+    "etc/gshadow-",
+    "etc/machine-id",
+];
+
+fn is_protected_system_state_file(rel_path: &str) -> bool {
+    PROTECTED_SYSTEM_STATE_FILES.contains(&rel_path)
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum TxState {
@@ -424,9 +442,18 @@ fn execute_single_install_or_upgrade(
                     obsolete_dirs.push(old_path.clone());
                 }
             } else {
-                // If user modified a config file that was removed in new version, preserve it!
-                if old_configs.contains(old_path) && is_entry_modified_on_disk(root, old_entry)? {
+                // Never delete protected mutable system state files (e.g. /etc/shadow, /etc/passwd,
+                // /etc/machine-id) when a newer package release drops them during upgrade!
+                if is_protected_system_state_file(old_path) {
                     preserved_files.push(old_path.clone());
+                    config_notices.push(format!(
+                        "preserved protected system state file '{old_path}' dropped by upgrade"
+                    ));
+                } else if old_configs.contains(old_path) && is_entry_modified_on_disk(root, old_entry)? {
+                    preserved_files.push(old_path.clone());
+                    config_notices.push(format!(
+                        "preserved modified config file '{old_path}' dropped by upgrade"
+                    ));
                 } else {
                     obsolete_paths.push(old_path.clone());
                 }
@@ -469,7 +496,27 @@ fn execute_single_install_or_upgrade(
             continue;
         }
         let mut dest = entry.path.clone();
-        if cfg_set.contains(entry.path.as_str()) {
+        if is_protected_system_state_file(&entry.path) {
+            let target_abs = safe_join_no_parent_symlink_escape(root, &entry.path)?;
+            if fs::symlink_metadata(&target_abs).is_ok() {
+                preserved_files.push(entry.path.clone());
+                let unchanged_same_default = old_files_map
+                    .get(&entry.path)
+                    .map(|old| {
+                        old.sha256 == entry.sha256
+                            && !is_entry_modified_on_disk(root, old).unwrap_or(true)
+                    })
+                    .unwrap_or(false);
+                if unchanged_same_default {
+                    continue;
+                }
+                dest.push_str(".furnew");
+                config_notices.push(format!(
+                    "preserved protected system state '{}'; packaged copy at '{}'",
+                    entry.path, dest
+                ));
+            }
+        } else if cfg_set.contains(entry.path.as_str()) || old_configs.contains(&entry.path) {
             if let Some(old) = old_files_map.get(&entry.path) {
                 if is_entry_modified_on_disk(root, old)? {
                     preserved_files.push(entry.path.clone());
@@ -600,6 +647,10 @@ pub fn remove_packages(
             if entry.entry_type == FileEntryType::Dir {
                 continue;
             }
+            if is_protected_system_state_file(&entry.path) {
+                // Protected mutable state files are always preserved on disk rather than deleted.
+                continue;
+            }
             if is_entry_modified_on_disk(root, entry)? {
                 let is_cfg = cfg_set.contains(entry.path.as_str());
                 if !is_cfg && !opts.preserve_modified && !opts.force_remove_modified {
@@ -645,12 +696,19 @@ fn execute_single_remove(
     let mut to_remove_files = Vec::new();
     let mut to_prune_dirs = Vec::new();
     let mut preserved_files = Vec::new();
+    let mut config_notices = Vec::new();
 
     for entry in files {
         if entry.entry_type == FileEntryType::Dir {
             if count_other_owners(conn, &entry.path, &pkg.name)? == 0 {
                 to_prune_dirs.push(entry.path.clone());
             }
+        } else if is_protected_system_state_file(&entry.path) {
+            preserved_files.push(entry.path.clone());
+            config_notices.push(format!(
+                "preserved protected system state file '{}' during removal",
+                entry.path
+            ));
         } else {
             let modified = is_entry_modified_on_disk(root, entry)?;
             let is_cfg = cfg_set.contains(entry.path.as_str());
@@ -713,7 +771,7 @@ fn execute_single_remove(
         new_version: None,
         files_affected: to_remove_files.len(),
         preserved_files,
-        config_notices: Vec::new(),
+        config_notices,
         triggers: Vec::new(),
     })
 }
