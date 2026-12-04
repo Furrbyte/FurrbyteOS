@@ -1,0 +1,12 @@
+#!/bin/sh
+# Plasma calls this as a user environment generator. SDDM passes the
+# greeter compositor command because it starts that process itself.
+if [ "${KWIN_FORCE_SW_CURSOR+x}" != x ] && [ "$(systemd-detect-virt --vm)" = vmware ]; then
+    export KWIN_FORCE_SW_CURSOR=1
+    if [ "$#" -eq 0 ]; then
+        printf '%s\n' 'KWIN_FORCE_SW_CURSOR=1'
+    fi
+fi
+if [ "$#" -gt 0 ]; then
+    exec "$@"
+fi
