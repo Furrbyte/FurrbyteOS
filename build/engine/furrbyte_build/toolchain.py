@@ -9,6 +9,7 @@ import platform
 import posixpath
 import re
 import shutil
+import tempfile
 import subprocess
 import time
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ from furrbyte_build.models import (
     ToolchainBuildReport,
     ToolchainVerifyReport,
 )
-from furrbyte_build.verify import verify_sources
+from furrbyte_build.verify import stage_verified_inputs, verify_sources
 from furrbyte_build.workspace import WORKSPACE_SUBDIRS, validate_workspace
 
 M1_2_STAGE = "bootstrap-toolchain"
@@ -579,7 +580,7 @@ def build_toolchain(
         )
 
     try:
-        with lock_ctx:
+        with lock_ctx, tempfile.TemporaryDirectory(prefix="verified-", dir=ws / "tmp") as inputs_dir:
             fingerprints: dict[str, str] = {}
             recipe_hashes: dict[str, str] = {}
             for sid in stage_order:
@@ -649,7 +650,9 @@ def build_toolchain(
                 step_build_dir = ws / "build" / "m1.2" / sid
                 step_log_dir = logs_root / sid
                 step_log_dir.mkdir(parents=True, exist_ok=True)
+                stage_verified_inputs(ws / "sources", Path(inputs_dir), (src_map[k] for k in step.sources))
                 clean_env = build_step_env(ws, step_build_dir=step_build_dir, jobs=jobs)
+                clean_env["SOURCES_DIR"] = inputs_dir
 
                 phases_done: list[StepPhaseResult] = []
                 step_failed_msg = ""

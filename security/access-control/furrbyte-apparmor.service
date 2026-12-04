@@ -8,7 +8,7 @@ ConditionPathExists=/sys/kernel/security/apparmor
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'for p in /etc/apparmor.d/*; do [ -f "$p" ] && /usr/sbin/apparmor_parser -r -W "$p"; done'
+ExecStart=/bin/sh -ec 'for p in /etc/apparmor.d/*; do [ -f "$$p" ] || continue; [ ! -e "/etc/apparmor.d/disable/$${p##*/}" ] || continue; /usr/sbin/apparmor_parser -r -W "$$p"; done'
 
 [Install]
 WantedBy=sysinit.target

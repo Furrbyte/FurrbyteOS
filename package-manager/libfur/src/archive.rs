@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
 pub const ENTRY_FURINFO: &str = ".FURINFO.toml";
@@ -99,14 +99,17 @@ pub fn generate_ed25519_keypair(private_out: &Path, public_out: &Path) -> FurRes
         .map_err(|e| FurError::InvalidMetadata(e.to_string()))?
         + "\n";
 
-    fs::write(private_out, priv_json)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(private_out, fs::Permissions::from_mode(0o600))?;
-    }
+    write_private_key(private_out, priv_json.as_bytes())?;
     fs::write(public_out, pub_json)?;
     Ok(key_id)
+}
+
+pub(crate) fn write_private_key(path: &Path, bytes: &[u8]) -> FurResult<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut key = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    key.write_all(bytes)?;
+    key.sync_all()?;
+    Ok(())
 }
 
 pub fn load_key_file(path: &Path) -> FurResult<DevKeyFile> {
@@ -186,7 +189,10 @@ pub fn verify_fur_signature(
 }
 
 pub fn sha256_file(path: &Path) -> FurResult<(String, u64)> {
-    let mut f = File::open(path)?;
+    sha256_reader(&mut File::open(path)?)
+}
+
+fn sha256_reader(f: &mut File) -> FurResult<(String, u64)> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
     let mut total = 0u64;
@@ -503,8 +509,9 @@ pub fn verify_and_optionally_stage(
     limits: ArchiveLimits,
     stage_dest: Option<&Path>,
 ) -> FurResult<VerifiedPackage> {
-    let (archive_sha256, _) = sha256_file(archive_path)?;
-    let f = File::open(archive_path)?;
+    let mut f = File::open(archive_path)?;
+    let (archive_sha256, _) = sha256_reader(&mut f)?;
+    f.rewind()?;
     let decoder = zstd::stream::read::Decoder::new(f)
         .map_err(|e| FurError::CorruptArchive(format!("zstd decode init failed: {e}")))?;
     let mut tar_archive = tar::Archive::new(decoder);
@@ -752,6 +759,8 @@ pub fn verify_and_optionally_stage(
                         let dest = stage_dest.unwrap().join(&norm_rel);
                         fs::set_permissions(&dest, fs::Permissions::from_mode(raw_mode))?;
                     }
+                    #[cfg(not(target_os = "linux"))]
+                    w.sync_all()?;
                 }
                 if actual_size != expected.size {
                     return Err(FurError::EntryParityMismatch(format!(
@@ -800,6 +809,17 @@ pub fn verify_and_optionally_stage(
             return Err(FurError::EntryParityMismatch(format!(
                 "manifest entry '{path}' missing from archive data/"
             )));
+        }
+    }
+
+    // Flush the entire private staging filesystem once per archive on Linux. All
+    // payload data and permission changes must be durable before committing SQLite.
+    #[cfg(target_os = "linux")]
+    if let Some(stage) = stage_dest {
+        use std::os::fd::AsRawFd;
+        let dir = File::open(stage)?;
+        if unsafe { libc::syncfs(dir.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
         }
     }
 

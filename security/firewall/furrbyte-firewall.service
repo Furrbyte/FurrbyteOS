@@ -7,7 +7,8 @@ After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'P="$(cat /etc/furrbyte/active-profile 2>/dev/null || echo everyday)"; exec /usr/bin/furrbyte-profile apply "$P"'
+ExecStart=/usr/bin/furrbyte-profile restore
 
 [Install]
 WantedBy=multi-user.target
+RequiredBy=NetworkManager.service

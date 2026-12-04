@@ -65,17 +65,8 @@ QString InstallerBridge::invokeBackend(const QStringList &args, int *rcOut, cons
     };
 
     QEventLoop loop;
-    bool timedOut = false;
-    QTimer timer;
-    timer.setSingleShot(true);
-    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
-        timedOut = true;
-        proc.kill();
-        loop.quit();
-    });
     QObject::connect(&proc, &QProcess::readyReadStandardError, &loop, handleStderr);
     QObject::connect(&proc, &QProcess::finished, &loop, &QEventLoop::quit);
-    QObject::connect(&proc, &QProcess::errorOccurred, &loop, &QEventLoop::quit);
 
     proc.start(program, backendArgs);
     if (!proc.waitForStarted(5000)) {
@@ -89,9 +80,7 @@ QString InstallerBridge::invokeBackend(const QStringList &args, int *rcOut, cons
     }
     proc.closeWriteChannel();
 
-    timer.start(900000);
-    loop.exec();
-    timer.stop();
+    if (proc.state() != QProcess::NotRunning) loop.exec();
 
     handleStderr();
     if (!stderrBuffer.trimmed().isEmpty()) {
@@ -101,16 +90,13 @@ QString InstallerBridge::invokeBackend(const QStringList &args, int *rcOut, cons
         }
     }
 
-    const bool finished = !timedOut && proc.state() == QProcess::NotRunning && proc.exitStatus() == QProcess::NormalExit;
+    const bool finished = proc.state() == QProcess::NotRunning && proc.exitStatus() == QProcess::NormalExit;
     *rcOut = finished ? proc.exitCode() : -1;
     const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
     const QString err = nonProgressErrs.join("\n").trimmed();
 
     m_busy = false;
     emit busyChanged();
-    if (timedOut) {
-        return QStringLiteral("Installer process timed out after 900s");
-    }
     if (!finished) {
         return proc.errorString();
     }
@@ -218,7 +204,7 @@ void InstallerBridge::inspectDisk(const QString &device) {
             erow.insert("label", QStringLiteral("%1 (%2 MB) — %3").arg(descName.isEmpty() ? QStringLiteral("EFI System") : descName, QString::number(mib, 'f', 0), pPath));
             m_espPartitionsModel.append(erow);
         }
-        if (!isProt && !mounted) {
+        if (!isProt && !mounted && sz >= 12LL * 1024 * 1024 * 1024) {
             QVariantMap rrow;
             rrow.insert("path", pPath);
             rrow.insert("sizeBytes", QString::number(sz));

@@ -23,7 +23,7 @@ Unresolved Question Q3 (`docs/architecture/unresolved-questions.md`) left the ch
    - Ship hardened sysctl defaults (`kptr_restrict=2`, `dmesg_restrict=1`, `yama.ptrace_scope=1`, `unprivileged_bpf_disabled=1`, `rp_filter=1`, `tcp_syncookies=1`, `protected_hardlinks=1`, `protected_symlinks=1`, `protected_fifos=2`, `protected_regular=2`).
 3. **Host Firewall (`nftables`):** Default-deny inbound `inet furrbyte_filter` table allowing loopback, established/related traffic, and profile-controlled outbound rules (`Everyday`, `Privacy`, `Isolated` in M6).
 4. **Systemd Service Hardening & Targeted AppArmor Confinement:**
-   - Apply verified `systemd` drop-in sandboxing (`ProtectSystem=strict`, `ProtectHome=yes`, `NoNewPrivileges=yes`, `PrivateTmp=yes`, `CapabilityBoundingSet=...`) to Furrbyte services.
+   - Apply verified `systemd` drop-in sandboxing (`ProtectSystem=strict`, `ProtectHome=yes`, `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectKernelModules=yes`) to Furrbyte services.
    - Ship and test targeted AppArmor profiles (enforced via `apparmor_parser` or kernel `/sys/kernel/security/apparmor`) demonstrating real enforcement: blocking disallowed file/network reads while keeping normal services and `furpkg` operations working.
 
 ---

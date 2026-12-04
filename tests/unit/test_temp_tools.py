@@ -141,6 +141,8 @@ def test_build_temp_tools_failure_resume_invalidation_and_single_step(
             _create_stage1_sentinels(step_id)
         return _Proc(0)
 
+    # The stage runner is mocked and these fixtures contain no upstream tarballs.
+    monkeypatch.setattr("furrbyte_build.temp_tools.stage_verified_inputs", lambda *_: None)
     monkeypatch.setattr("furrbyte_build.temp_tools.subprocess.run", fake_run)
 
     # 1. Fails on xz-temp configure, stops before binutils-pass2 / gcc-pass2, preserves config.log

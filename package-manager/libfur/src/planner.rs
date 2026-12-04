@@ -44,6 +44,11 @@ pub fn plan_install_or_upgrade(
         if !allow_upgrade && installed_map.contains_key(&name) {
             return Err(FurError::PackageAlreadyInstalled(name));
         }
+        if let Some(old) = installed_map.get(&name) {
+            if pkg.info.parsed_version()? < FurVersion::from_parts(&old.version, old.release)? {
+                return Err(FurError::DependencyError(format!("refusing downgrade of {name}")));
+            }
+        }
         incoming_by_name.insert(name, (idx, pkg));
     }
 

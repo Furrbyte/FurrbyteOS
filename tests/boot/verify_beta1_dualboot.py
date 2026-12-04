@@ -183,28 +183,34 @@ def main() -> int:
                     uins_ok = False
             record("dualboot-unprivileged-furuser-inspect-disk", uins_ok, "Unprivileged furuser inspect-disk detected GPT, Windows, 100M ESP, 4 partitions, and >20 GiB free gap via lsblk/udev")
 
+            secrets = json.dumps(dict(luks_passphrase=luks_pass, user_password="furrbyte", root_password="furrbyte-root"))
+            rc, _ = sess.run_cmd(f"umask 077; printf '%s' '{secrets}' > /tmp/qa-install-secrets")
+            assert rc == 0
             rc_uplan, _ = sess.run_cmd(
                 f"su -s /bin/sh furuser -c \"furrbyte-installer plan --target-device /dev/vda --expect-serial {target_serial} "
                 f"--expect-size-bytes {disk_bytes} --mode alongside --esp-partition /dev/vda1 "
-                f"--luks-passphrase '{luks_pass}' --packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub\""
+                f"--passwords-json-stdin --packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub\" < /tmp/qa-install-secrets"
             )
             record("dualboot-unprivileged-furuser-plan-alongside", rc_uplan == 0, "Unprivileged furuser validated alongside dual-boot plan with zero root privileges")
 
             # Protected OS partition guard check
-            rc_prot, _ = sess.run_cmd(
-                f"furrbyte-installer plan --target-device /dev/vda --expect-serial {target_serial} "
-                f"--expect-size-bytes {disk_bytes} --mode use-partition --esp-partition /dev/vda1 "
-                f"--root-partition /dev/vda4 --luks-passphrase '{luks_pass}' "
-                f"--packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub"
-            )
-            record("dualboot-refuses-protected-winre-partition", rc_prot != 0, "Fail-closed guard refused protected Windows Recovery partition /dev/vda4")
+            for partition, kind in [("/dev/vda3", "windows-data"), ("/dev/vda4", "winre")]:
+                rc_prot, out_prot = sess.run_cmd(
+                    f"furrbyte-installer plan --target-device /dev/vda --expect-serial {target_serial} "
+                    f"--expect-size-bytes {disk_bytes} --mode use-partition --esp-partition /dev/vda1 "
+                    f"--root-partition {partition} --passwords-json-stdin < /tmp/qa-install-secrets "
+                    f"--packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub"
+                )
+                record(f"dualboot-refuses-protected-{kind}-partition",
+                       rc_prot != 0 and "protected OS" in out_prot,
+                       f"Installer refused protected {kind} partition {partition}")
 
             # Safe Alongside installation into unallocated middle gap (using custom username `alex` to verify live `furuser` cleanup)
             rc_db, out_db = sess.run_cmd(
                 f"furrbyte-installer install --mode alongside --esp-partition /dev/vda1 "
                 f"--confirm-destructive-format --target-device /dev/vda --expect-serial {target_serial} "
                 f"--expect-size-bytes {disk_bytes} --hostname furrbyte-dual --username alex "
-                f"--luks-passphrase '{luks_pass}' --packages-dir /run/furrbyte-live/packages "
+                f"--passwords-json-stdin < /tmp/qa-install-secrets --packages-dir /run/furrbyte-live/packages "
                 f"--pubkey /etc/furpkg/dev-pkg.pub --initramfs /run/furrbyte-live/live/initramfs.img "
                 f"--report-out /tmp/dualboot-report.json",
                 timeout=600.0,

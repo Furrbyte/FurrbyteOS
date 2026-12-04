@@ -97,8 +97,11 @@ def run_in_user_session(
     unit: str,
     cmd_args: list[str],
     log_file: str | None = None,
+    stdin_file: str | None = None,
 ) -> int:
     props = ["--setenv=QT_QPA_PLATFORM=wayland", "--setenv=MOZ_ENABLE_WAYLAND=1"]
+    if stdin_file:
+        props.extend(["-p", f"StandardInput=file:{stdin_file}"])
     if log_file:
         props.extend([f"-p", f"StandardOutput=file:{log_file}", "-p", "StandardError=inherit"])
     inner = " ".join(
@@ -348,6 +351,9 @@ def main() -> int:
             )
 
             # Launch furrbyte-installer-ui visibly in active Wayland user session with target disk prefill
+            secrets = json.dumps(dict(luks_passphrase=luks_pass, user_password="furrbyte"))
+            rc, _ = sess.run_cmd(f"umask 077; printf '%s' '{secrets}' > /tmp/gui-qa-secrets && chown furuser /tmp/gui-qa-secrets")
+            assert rc == 0
             rc_inst_start = run_in_user_session(
                 sess,
                 "m10-inst-ui",
@@ -356,9 +362,10 @@ def main() -> int:
                     "--device", "/dev/vda",
                     "--serial", target_serial,
                     "--size-bytes", str(disk_bytes),
-                    "--passphrase", luks_pass,
+                    "--passwords-json-stdin",
                 ],
                 "/tmp/inst-ui.log",
+                stdin_file="/tmp/gui-qa-secrets",
             )
             time.sleep(4.0)
             s_inst = snap(live_qmp, "m10-gui-installer-window")

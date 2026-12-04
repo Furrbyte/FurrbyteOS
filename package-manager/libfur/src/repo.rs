@@ -257,13 +257,7 @@ fn save_private_key(path: &Path, kf: &TufPrivateKeyFile) -> FurResult<()> {
     let body = serde_json::to_string_pretty(kf)
         .map_err(|e| FurError::RepoError(e.to_string()))?
         + "\n";
-    fs::write(path, body)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    crate::archive::write_private_key(path, body.as_bytes())
 }
 
 fn load_private_key(path: &Path) -> FurResult<TufPrivateKeyFile> {
@@ -307,7 +301,7 @@ fn verify_tuf_threshold<T: Serialize>(
     }
     let canonical = to_canonical_json(&doc.signed)?;
     let authorized: BTreeSet<&str> = role.keyids.iter().map(|s| s.as_str()).collect();
-    let mut valid_signers: BTreeSet<&str> = BTreeSet::new();
+    let mut valid_signers = BTreeSet::new();
 
     for sig in &doc.signatures {
         if !authorized.contains(sig.keyid.as_str()) {
@@ -316,7 +310,7 @@ fn verify_tuf_threshold<T: Serialize>(
         let Some(tkey) = keys.get(&sig.keyid) else {
             continue;
         };
-        if tkey.keytype != "ed25519" || tkey.scheme != "ed25519" {
+        if tkey.key_id()? != sig.keyid || tkey.keytype != "ed25519" || tkey.scheme != "ed25519" {
             continue;
         }
         let Ok(pk_bytes) = hex::decode(&tkey.keyval.public) else {
@@ -336,7 +330,7 @@ fn verify_tuf_threshold<T: Serialize>(
         };
         let ed_sig = Signature::from_bytes(&sig_arr);
         if vk.verify(&canonical, &ed_sig).is_ok() {
-            valid_signers.insert(sig.keyid.as_str());
+            valid_signers.insert(pk_arr);
         }
     }
 
@@ -371,14 +365,13 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> FurResult<()> {
     if let Some(p) = path.parent() {
         fs::create_dir_all(p)?;
     }
-    let tmp = path.with_extension("tmp");
-    {
-        let mut f = File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.flush()?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
+    let parent = path.parent().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut tmp = tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o644)).tempfile_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    File::open(parent)?.sync_all()?;
     Ok(())
 }
 
@@ -486,6 +479,54 @@ pub fn repo_add_packages(
         return Err(FurError::RepoError("no .fur packages provided to add".to_string()));
     }
 
+    with_publish_lock(repo_dir, |repo| {
+        publish_snapshot(repo, |draft| add_to_snapshot(draft, key_dir, fur_paths, verify_opts, now))
+    })
+}
+
+fn with_publish_lock<T>(repo_dir: &Path, publish: impl FnOnce(&Path) -> FurResult<T>) -> FurResult<T> {
+    let repo_dir = fs::canonicalize(repo_dir)?;
+    let parent = repo_dir.parent().ok_or_else(|| FurError::RepoError("invalid repository location".into()))?;
+    let lock = File::options().create(true).write(true).truncate(false)
+        .open(parent.join(format!(".{}.publish.lock", repo_dir.file_name().unwrap().to_string_lossy())))?;
+    lock.lock()?;
+    publish(&repo_dir)
+}
+
+fn publish_snapshot(repo_dir: &Path, update: impl FnOnce(&Path) -> FurResult<RepoPublishReport>) -> FurResult<RepoPublishReport> {
+    let parent = repo_dir.parent().ok_or_else(|| FurError::RepoError("invalid repository location".into()))?;
+    let snapshot = tempfile::Builder::new().prefix(".furrepo-").tempdir_in(parent)?;
+    let candidate = snapshot.path().join("repo");
+    fs::create_dir(&candidate)?;
+    fs::set_permissions(&candidate, fs::metadata(&repo_dir)?.permissions())?;
+    for directory in fs::read_dir(&repo_dir)? {
+        let directory = directory?;
+        if !directory.file_type()?.is_dir() || !matches!(directory.file_name().to_str(), Some("metadata" | "targets")) {
+            return Err(FurError::RepoError("unexpected entry in repository root".into()));
+        }
+        let out = candidate.join(directory.file_name());
+        fs::create_dir(&out)?;
+        for entry in fs::read_dir(directory.path())? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() { return Err(FurError::RepoError("unexpected repository entry".into())); }
+            fs::hard_link(entry.path(), out.join(entry.file_name()))?;
+        }
+    }
+    let mut report = update(&candidate)?;
+    for path in [candidate.join("metadata"), candidate.join("targets"), candidate.clone()] { File::open(path)?.sync_all()?; }
+    // Both directories live on the same filesystem. Readers see a complete signed generation.
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(candidate.as_os_str().as_bytes()).unwrap();
+    let b = std::ffi::CString::new(repo_dir.as_os_str().as_bytes()).unwrap();
+    if unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_EXCHANGE) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    File::open(parent)?.sync_all()?;
+    report.repo_dir = repo_dir.display().to_string();
+    Ok(report)
+}
+
+fn add_to_snapshot(repo_dir: &Path, key_dir: &Path, fur_paths: &[PathBuf], verify_opts: &VerifyOptions, now: DateTime<Utc>) -> FurResult<RepoPublishReport> {
     let limits = ArchiveLimits {
         allow_privileged_bits: verify_opts.allow_privileged_bits,
         ..Default::default()
@@ -514,6 +555,10 @@ pub fn repo_add_packages(
         let filename = format!("{}.fur", verified.info.package_id());
         let dest_fur = targets_dir.join(&filename);
         let fur_bytes = fs::read(fur_path)?;
+        let hash = sha256_bytes(&fur_bytes);
+        if hash != verified.archive_sha256 || (dest_fur.is_file() && sha256_file(&dest_fur)?.0 != hash) {
+            return Err(FurError::RepoError(format!("immutable package content differs for {filename}; increment the release")));
+        }
         atomic_write_bytes(&dest_fur, &fur_bytes)?;
         let (sha, len) = sha256_file(&dest_fur)?;
 
@@ -567,14 +612,47 @@ pub fn repo_rotate_root(
     key_dir: &Path,
     now: DateTime<Utc>,
 ) -> FurResult<RepoPublishReport> {
+    with_publish_lock(repo_dir, |repo| {
+        let report = publish_snapshot(repo, |draft| rotate_snapshot_root(draft, key_dir, now))?;
+        let key = fs::read(key_dir.join(format!("root.v{}.key", report.root_version)))?;
+        let mut current = tempfile::NamedTempFile::new_in(key_dir)?;
+        current.write_all(&key)?;
+        current.as_file().sync_all()?;
+        current.persist(key_dir.join("root.key")).map_err(|e| e.error)?;
+        File::open(key_dir)?.sync_all()?;
+        Ok(report)
+    })
+}
+
+fn rotate_snapshot_root(repo_dir: &Path, key_dir: &Path, now: DateTime<Utc>) -> FurResult<RepoPublishReport> {
     let meta_dir = repo_dir.join("metadata");
-    let old_root_key = load_private_key(&key_dir.join("root.key"))?;
     let cur_root: Signed<RootMetadata> =
         serde_json::from_slice(&fs::read(meta_dir.join("root.json"))?)
             .map_err(|e| FurError::RepoError(format!("failed reading root.json: {e}")))?;
 
-    let (new_root_pub, new_root_priv) = generate_role_key("root")?;
+    let archive = key_dir.join(format!("root.v{}.key", cur_root.signed.version));
+    let old_root_key = if archive.try_exists()? {
+        load_private_key(&archive)?
+    } else {
+        let key = load_private_key(&key_dir.join("root.key"))?;
+        save_private_key(&archive, &key)?;
+        key
+    };
+    let role = cur_root.signed.roles.get("root").ok_or_else(|| FurError::RepoError("missing root role".into()))?;
+    if !role.keyids.contains(&old_root_key.keyid) {
+        return Err(FurError::RepoError("root signing key does not match the published root".into()));
+    }
     let next_ver = cur_root.signed.version + 1;
+    let next_key = key_dir.join(format!("root.v{next_ver}.key"));
+    let new_root_priv = if next_key.try_exists()? {
+        load_private_key(&next_key)?
+    } else {
+        let (_, key) = generate_role_key("root")?;
+        save_private_key(&next_key, &key)?;
+        key
+    };
+    File::open(key_dir)?.sync_all()?;
+    let new_root_pub = TufKey::from_ed25519_pub_hex(new_root_priv.public_hex.clone());
 
     let mut new_keys = cur_root.signed.keys.clone();
     new_keys.remove(&old_root_key.keyid);
@@ -603,13 +681,6 @@ pub fn repo_rotate_root(
     let signed_new_root = sign_tuf_object(new_root_meta, &[&old_root_key, &new_root_priv])?;
     let bytes = serde_json::to_vec_pretty(&signed_new_root)
         .map_err(|e| FurError::RepoError(e.to_string()))?;
-
-    // Archive old root key and install new root key outside Git
-    save_private_key(
-        &key_dir.join(format!("root.v{}.key", cur_root.signed.version)),
-        &old_root_key,
-    )?;
-    save_private_key(&key_dir.join("root.key"), &new_root_priv)?;
 
     atomic_write_bytes(&meta_dir.join(format!("{next_ver}.root.json")), &bytes)?;
     atomic_write_bytes(&meta_dir.join("root.json"), &bytes)?;
@@ -871,11 +942,11 @@ pub fn repo_client_sync(
     )?;
 
     // Persist verified metadata atomically only after ALL checks pass
-    atomic_write_bytes(&rdir.join("root.json"), &raw_bundle.root)?;
     atomic_write_bytes(&rdir.join("timestamp.json"), &raw_bundle.timestamp)?;
     atomic_write_bytes(&rdir.join("snapshot.json"), &raw_bundle.snapshot)?;
     atomic_write_bytes(&rdir.join("targets.json"), &raw_bundle.targets)?;
     atomic_write_bytes(&rdir.join("index.json"), &raw_bundle.index)?;
+    atomic_write_bytes(&rdir.join("root.json"), &raw_bundle.root)?;
 
     crate::progress::finish_line(&format!(
         "Hit: {} (TUF v{}, {} packages)",
@@ -1033,11 +1104,40 @@ fn resolve_repo_closure(
             if !is_installed_dep_satisfied(&spec, installed_map, provides_map)
                 && !selected.contains_key(&spec.name)
             {
-                queue.push(spec.name);
+                if latest_by_name.get(&spec.name).is_some_and(|p| FurVersion::from_parts(&p.version, p.release)
+                    .is_ok_and(|v| spec.is_satisfied_by(&p.name, &v))) {
+                    queue.push(spec.name);
+                } else {
+                    let mut providers = Vec::new();
+                    for p in latest_by_name.values() {
+                        let version = FurVersion::from_parts(&p.version, p.release)?;
+                        for raw in &p.provides {
+                            let prov = DependencySpec::parse(raw)?;
+                            let v = prov.constraint.map(|c| c.version).unwrap_or_else(|| version.clone());
+                            if spec.is_satisfied_by(&prov.name, &v) { providers.push(&p.name); break; }
+                        }
+                    }
+                    let provider = providers.iter().find(|p| selected.contains_key(p.as_str()))
+                        .or_else(|| providers.first()).ok_or_else(|| FurError::RepoError(format!("unsatisfied dependency {dep_raw}")))?;
+                    queue.push((*provider).clone());
+                }
             }
         }
     }
     Ok(selected)
+}
+
+fn verify_repo_archive(path: &Path, name: &str, digest: &str, opts: &TxOptions) -> FurResult<()> {
+    let allow_bits = opts.allow_privileged_bits || PRIVILEGED_PACKAGE_ALLOWLIST.contains(&name);
+    let verify = VerifyOptions {
+        allow_unsigned: opts.allow_unsigned,
+        verifying_key_hex: opts.verifying_key_hex.clone(),
+        allow_privileged_bits: allow_bits,
+    };
+    let limits = ArchiveLimits { allow_privileged_bits: allow_bits, ..Default::default() };
+    let package = verify_package(path, &verify, limits)?;
+    if package.archive_sha256 != digest || package.info.name != name { return Err(FurError::RepoError(format!("unexpected archive identity for {name}"))); }
+    Ok(())
 }
 
 fn download_verified_targets(
@@ -1045,7 +1145,8 @@ fn download_verified_targets(
     targets_doc: &Signed<TargetsMetadata>,
     selected: &BTreeMap<String, RepoPackageEntry>,
     cache_dir: &Path,
-) -> FurResult<Vec<(String, PathBuf)>> {
+    opts: &TxOptions,
+) -> FurResult<Vec<(String, PathBuf, String)>> {
     fs::create_dir_all(cache_dir)?;
     let total_pkgs = selected.len();
     let total_bytes: u64 = selected
@@ -1071,7 +1172,12 @@ fn download_verified_targets(
             ))
         })?;
         let expected_sha = tdesc.hashes.get("sha256").map(|s| s.as_str()).unwrap_or("");
-        let cached = cache_dir.join(&entry.filename);
+        let filename = &entry.filename;
+        if !filename.ends_with(".fur") || filename.starts_with('.') || !filename.bytes().all(|c|
+            c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.' | b'_' | b'~' | b':')) {
+            return Err(FurError::RepoError("invalid package cache filename".into()));
+        }
+        let cached = cache_dir.join(filename);
         let size_str = progress::format_bytes(tdesc.length);
         if cached.is_file() {
             if let Ok((sha, len)) = sha256_file(&cached) {
@@ -1080,7 +1186,7 @@ fn download_verified_targets(
                         "Hit:{num}/{total_pkgs} {} {}-{} [{size_str}, cached]",
                         entry.name, entry.version, entry.release
                     ));
-                    downloaded.push((entry.name.clone(), cached));
+                    downloaded.push((entry.name.clone(), cached, expected_sha.to_owned()));
                     continue;
                 }
             }
@@ -1100,66 +1206,46 @@ fn download_verified_targets(
                 entry.filename, tdesc.length, expected_sha, actual_len, actual_sha
             )));
         }
-        atomic_write_bytes(&cached, &raw)?;
+        let mut staged = tempfile::NamedTempFile::new_in(cache_dir)?;
+        staged.write_all(&raw)?;
+        staged.as_file().sync_all()?;
+        verify_repo_archive(staged.path(), &entry.name, expected_sha, opts)?;
+        staged.persist(&cached).map_err(|e| e.error)?;
+        File::open(cache_dir)?.sync_all()?;
         progress::finish_line(&format!("{label} [{size_str}] OK"));
-        downloaded.push((entry.name.clone(), cached));
+        downloaded.push((entry.name.clone(), cached, expected_sha.to_owned()));
     }
     Ok(downloaded)
 }
 
 fn apply_repo_transactions(
     root: &Path,
-    downloaded: &[(String, PathBuf)],
+    downloaded: &[(String, PathBuf, String)],
     tx_opts: &TxOptions,
     allow_upgrade: bool,
 ) -> FurResult<Vec<PackageOpSummary>> {
     if downloaded.is_empty() {
         return Ok(Vec::new());
     }
-    let mut base_verify = VerifyOptions {
-        allow_unsigned: tx_opts.allow_unsigned,
-        verifying_key_hex: tx_opts.verifying_key_hex.clone(),
-        allow_privileged_bits: tx_opts.allow_privileged_bits,
-    };
-    if base_verify.verifying_key_hex.is_none() {
-        base_verify.allow_unsigned = true;
+    // Keep verified cache inodes open until the transaction has finished staging.
+    use std::os::fd::AsRawFd;
+    let mut files = Vec::with_capacity(downloaded.len());
+    let mut archive_paths = Vec::with_capacity(downloaded.len());
+    for (name, path, digest) in downloaded {
+        let file = File::open(path)?;
+        let pinned = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        verify_repo_archive(&pinned, name, digest, tx_opts)?;
+        files.push(file);
+        archive_paths.push(pinned);
     }
-
-    // Fail-closed pre-flight: only allowlisted base packages may carry setuid/setgid bits.
-    let mut has_allowlisted = false;
-    for (name, path) in downloaded {
-        let is_allowlisted = PRIVILEGED_PACKAGE_ALLOWLIST.contains(&name.as_str());
-        if is_allowlisted {
-            has_allowlisted = true;
-        }
-        let mut pkg_vopts = base_verify.clone();
-        pkg_vopts.allow_privileged_bits = tx_opts.allow_privileged_bits || is_allowlisted;
-        let limits = ArchiveLimits {
-            allow_privileged_bits: pkg_vopts.allow_privileged_bits,
-            ..Default::default()
-        };
-        let verified = verify_package(path, &pkg_vopts, limits)?;
-        if verified.info.name != *name {
-            return Err(FurError::RepoError(format!(
-                "archive '{}' declares package '{}', expected '{}'",
-                path.display(),
-                verified.info.name,
-                name
-            )));
-        }
-    }
-
+    let has_allowlisted = downloaded.iter().any(|(name, _, _)| PRIVILEGED_PACKAGE_ALLOWLIST.contains(&name.as_str()));
     let allow_priv = tx_opts.allow_privileged_bits || has_allowlisted;
     let mut effective_opts = tx_opts.clone();
-    if effective_opts.verifying_key_hex.is_none() {
-        effective_opts.allow_unsigned = true;
-    }
     effective_opts.allow_privileged_bits = allow_priv;
     let limits = ArchiveLimits {
         allow_privileged_bits: allow_priv,
         ..Default::default()
     };
-    let archive_paths: Vec<PathBuf> = downloaded.iter().map(|(_, p)| p.clone()).collect();
     if allow_upgrade {
         upgrade_packages(root, &archive_paths, &effective_opts, limits)
     } else {
@@ -1196,80 +1282,75 @@ fn discover_newest_kernel_release(boot_dir: &Path) -> Option<String> {
 }
 
 fn copy_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
-    let tmp = dst.with_extension("img.furpkg-tmp");
-    let res = (|| -> io::Result<()> {
-        fs::copy(src, &tmp)?;
-        File::open(&tmp)?.sync_all()?;
-        fs::rename(&tmp, dst)?;
-        Ok(())
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res
+    use std::os::unix::fs::PermissionsExt;
+    let parent = dst.parent().ok_or_else(|| io::Error::other("boot file has no parent"))?;
+    let mut temporary = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o644))
+        .tempfile_in(parent)?;
+    io::copy(&mut File::open(src)?, &mut temporary)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(dst).map_err(|e| e.error)?;
+    File::open(parent)?.sync_all()
 }
 
-fn sync_esp_kernel_if_present(krel: &str, hooks: &mut Vec<String>) {
-    let src = PathBuf::from(format!("/boot/vmlinuz-{krel}"));
-    if !src.is_file() {
-        return;
-    }
-    let pkg_initrd = PathBuf::from(format!("/usr/lib/furrbyte/initramfs-{krel}.img"));
-    let boot_initrd = PathBuf::from(format!("/boot/initramfs-{krel}.img"));
-    let initrd_src = if pkg_initrd.is_file() {
-        if Path::new("/boot").is_dir() {
-            let needs_sync = !boot_initrd.is_file()
-                || sha256_file(&pkg_initrd).ok() != sha256_file(&boot_initrd).ok();
-            if needs_sync {
-                match copy_file_atomic(&pkg_initrd, &boot_initrd) {
-                    Ok(()) => hooks.push(format!("boot-initramfs-sync:{}", boot_initrd.display())),
-                    Err(e) => {
-                        hooks.push(format!("boot-initramfs-sync:{}:warn({e})", boot_initrd.display()))
-                    }
-                }
-            }
-        }
-        Some(pkg_initrd)
-    } else if boot_initrd.is_file() {
-        Some(boot_initrd)
-    } else {
-        None
+fn sync_esp_kernel_if_present(krel: &str, hooks: &mut Vec<String>) -> FurResult<()> {
+    let menu = Path::new("/boot/grub/grub.cfg");
+    if !menu.is_file() { return Ok(()); }
+    let old_menu = fs::read_to_string(menu)?;
+    let Some(kernel_path) = old_menu.lines().map(str::trim).find_map(|line|
+        line.strip_prefix("linux ").and_then(|line| line.split_whitespace().next())) else {
+        return Err(FurError::RepoError("missing installed Linux boot entry".into()));
     };
-
-    for dir_str in ["/boot/efi/boot", "/boot/efi/EFI/furrbyte"] {
-        let dir = Path::new(dir_str);
-        if !dir.is_dir() {
-            continue;
-        }
-        let has_existing_kernel = fs::read_dir(dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| {
-                e.file_name()
-                    .to_str()
-                    .map(|n| n.starts_with("vmlinuz-"))
-                    .unwrap_or(false)
-            });
-        if !has_existing_kernel {
-            continue;
-        }
-        let dst = dir.join(format!("vmlinuz-{krel}"));
-        match copy_file_atomic(&src, &dst) {
-            Ok(()) => hooks.push(format!("esp-kernel-sync:{}", dst.display())),
-            Err(e) => hooks.push(format!("esp-kernel-sync:{}:warn({e})", dst.display())),
-        }
-        if let Some(ref isrc) = initrd_src {
-            let initrd_dst = dir.join(format!("initramfs-{krel}.img"));
-            match copy_file_atomic(isrc, &initrd_dst) {
-                Ok(()) => hooks.push(format!("esp-initramfs-sync:{}", initrd_dst.display())),
-                Err(e) => {
-                    hooks.push(format!("esp-initramfs-sync:{}:warn({e})", initrd_dst.display()))
-                }
-            }
-        }
+    let (prefix, old) = kernel_path.rsplit_once("/vmlinuz-")
+        .ok_or_else(|| FurError::RepoError("unrecognized installed kernel path".into()))?;
+    let esp = Path::new("/boot/efi");
+    let mount = Command::new("findmnt").args(["--noheadings", "--output", "UUID", "--mountpoint", "/boot/efi"]).output()?;
+    let uuid = std::str::from_utf8(&mount.stdout).unwrap_or("").trim();
+    if !mount.status.success() || uuid.is_empty() || !uuid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Err(FurError::RepoError("mount the installed EFI System Partition before updating the boot files".into()));
     }
+    let kernel = PathBuf::from(format!("/boot/vmlinuz-{krel}"));
+    let packaged = PathBuf::from(format!("/usr/lib/furrbyte/initramfs-{krel}.img"));
+    let initrd = PathBuf::from(format!("/boot/initramfs-{krel}.img"));
+    if packaged.is_file() { copy_file_atomic(&packaged, &initrd)?; }
+    match prefix {
+        "" => { File::open(&initrd)?; File::open(&kernel)?; }
+        "/boot" | "/EFI/furrbyte" => {
+            let dir = esp.join(prefix.trim_start_matches('/'));
+            copy_file_atomic(&kernel, &dir.join(format!("vmlinuz-{krel}")))?;
+            copy_file_atomic(&initrd, &dir.join(format!("initramfs-{krel}.img")))?;
+        }
+        _ => return Err(FurError::RepoError("unrecognized Furrbyte boot directory".into())),
+    }
+    let cfg = old_menu.replace(&format!("vmlinuz-{old}"), &format!("vmlinuz-{krel}"))
+        .replace(&format!("initramfs-{old}.img"), &format!("initramfs-{krel}.img"))
+        .replace(&format!("Furrbyte Linux ({old})"), &format!("Furrbyte Linux ({krel})"))
+        .replace("--label FURRBYTEESP", &format!("--fs-uuid {uuid}"));
+    let vendor = esp.join("EFI/furrbyte");
+    atomic_write_bytes(&vendor.join("grub.cfg"), cfg.as_bytes())?;
+    if prefix == "/boot" { atomic_write_bytes(&esp.join("boot/grub/grub.cfg"), cfg.as_bytes())?; }
+    atomic_write_bytes(menu, cfg.as_bytes())?;
+    let stub = Path::new("/boot/grub/furrbyte-loader.cfg");
+    let loader = format!("search --no-floppy --fs-uuid --set=root {uuid}\nconfigfile /EFI/furrbyte/grub.cfg\n");
+    if fs::read(stub).ok().as_deref() != Some(loader.as_bytes()) {
+        // Migrate the original version-specific standalone loader. Replace the
+        // fallback only when its bytes identify it as our own copy.
+        let primary = vendor.join("grubx64.efi");
+        let fallback = esp.join("EFI/BOOT/BOOTX64.EFI");
+        let owns_fallback = fallback.is_file() && sha256_file(&fallback)?.0 == sha256_file(&primary)?.0;
+        let temp = tempfile::NamedTempFile::new_in("/boot/grub")?;
+        fs::write(temp.path(), &loader)?;
+        let image = tempfile::NamedTempFile::new_in("/boot/grub")?;
+        let mapping = format!("boot/grub/grub.cfg={}", temp.path().display());
+        let status = Command::new("grub-mkstandalone").args(["-O", "x86_64-efi", "-o"])
+            .arg(image.path()).arg("--modules=part_gpt ext2 btrfs fat search search_fs_uuid linux normal chain serial terminal terminfo configfile echo all_video efi_gop").arg(mapping).status()?;
+        if !status.success() { return Err(FurError::RepoError("failed to migrate EFI loader".into())); }
+        if owns_fallback { copy_file_atomic(image.path(), &fallback)?; }
+        copy_file_atomic(image.path(), &primary)?;
+        atomic_write_bytes(stub, loader.as_bytes())?;
+    }
+    hooks.push(format!("esp-kernel-sync:{krel}"));
+    Ok(())
 }
 
 fn run_hook_cmd(label: &str, bin_candidates: &[&str], args: &[&str], hooks: &mut Vec<String>) {
@@ -1287,13 +1368,13 @@ fn run_hook_cmd(label: &str, bin_candidates: &[&str], args: &[&str], hooks: &mut
 }
 
 /// Run system finalizers on live root `/` after repo transactions commit.
-pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> Vec<String> {
+pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> FurResult<Vec<String>> {
     if ops.is_empty()
         || !fs::canonicalize(root)
             .map(|p| p == Path::new("/"))
             .unwrap_or(false)
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     crate::progress::emit_inplace("Running system triggers (ldconfig, depmod, caches)...");
     let mut hooks = Vec::new();
@@ -1321,7 +1402,7 @@ pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> Vec
             && (!boot_initrd.is_file()
                 || sha256_file(&pkg_initrd).ok() != sha256_file(&boot_initrd).ok());
         if ops.iter().any(|o| o.package_name == "furrbyte-linux-kernel") || initrd_differs {
-            sync_esp_kernel_if_present(&krel, &mut hooks);
+            sync_esp_kernel_if_present(&krel, &mut hooks)?;
         }
     }
 
@@ -1379,7 +1460,7 @@ pub fn run_live_post_upgrade_hooks(root: &Path, ops: &[PackageOpSummary]) -> Vec
     }
 
     crate::progress::finish_line(&format!("Triggers complete ({}).", hooks.join(", ")));
-    hooks
+    Ok(hooks)
 }
 
 /// Check configured repo for available upgrades and uninstalled packages.
@@ -1476,9 +1557,9 @@ pub fn repo_client_system_upgrade(
     )?;
 
     let cache_dir = state_dir(root).join("cache").join(repo_name);
-    let downloaded = download_verified_targets(&cfg, &targets_doc, &selected, &cache_dir)?;
+    let downloaded = download_verified_targets(&cfg, &targets_doc, &selected, &cache_dir, tx_opts)?;
     let operations = apply_repo_transactions(root, &downloaded, tx_opts, true)?;
-    let post_upgrade_hooks = run_live_post_upgrade_hooks(root, &operations);
+    let post_upgrade_hooks = run_live_post_upgrade_hooks(root, &operations)?;
 
     Ok(SystemUpgradeReport {
         sync: check.sync,
@@ -1522,9 +1603,9 @@ pub fn repo_client_install_or_upgrade(
     )?;
 
     let cache_dir = state_dir(root).join("cache").join(repo_name);
-    let downloaded = download_verified_targets(&cfg, &targets_doc, &selected, &cache_dir)?;
+    let downloaded = download_verified_targets(&cfg, &targets_doc, &selected, &cache_dir, tx_opts)?;
     let ops = apply_repo_transactions(root, &downloaded, tx_opts, allow_upgrade)?;
-    let _hooks = run_live_post_upgrade_hooks(root, &ops);
+    let _hooks = run_live_post_upgrade_hooks(root, &ops)?;
     Ok(ops)
 }
 
@@ -1539,8 +1620,8 @@ struct RawVerifiedBundle {
 fn verify_tuf_remote(
     base_url: &str,
     trusted_root_bytes: &[u8],
-    prev_ts_ver: Option<u64>,
-    prev_snap_ver: Option<u64>,
+    mut prev_ts_ver: Option<u64>,
+    mut prev_snap_ver: Option<u64>,
     prev_targets_ver: Option<u64>,
     now: DateTime<Utc>,
 ) -> FurResult<(
@@ -1598,6 +1679,15 @@ fn verify_tuf_remote(
             .ok_or_else(|| FurError::RepoError("new root missing 'root' role".to_string()))?;
         verify_tuf_threshold(&next_root, &next_root.signed.keys, new_role, "root(new)")?;
 
+        let keys_changed = ["timestamp", "snapshot"].iter().any(|role| {
+            let ids = |root: &RootMetadata| root.roles.get(*role)
+                .map(|r| r.keyids.iter().cloned().collect::<BTreeSet<_>>());
+            ids(&cur_root.signed) != ids(&next_root.signed)
+        });
+        if keys_changed {
+            prev_ts_ver = None;
+            prev_snap_ver = None;
+        }
         cur_root = next_root;
         cur_root_bytes = next_bytes;
     }
@@ -2089,7 +2179,7 @@ fn decode_chunked(mut data: &[u8]) -> FurResult<Vec<u8>> {
         if size == 0 {
             break;
         }
-        if data.len() < size + 2 {
+        if data.get(size..).and_then(|tail| tail.get(..2)) != Some(b"\r\n") {
             return Err(FurError::RepoError("truncated chunked HTTP body".to_string()));
         }
         out.extend_from_slice(&data[..size]);
@@ -2170,7 +2260,7 @@ mod tests {
         .unwrap();
 
         // Install rapp -> automatically pulls rbase + rapp after TUF verification!
-        let tx_opts = TxOptions::default();
+        let tx_opts = TxOptions { allow_unsigned: true, ..Default::default() };
         let installed = repo_client_install_or_upgrade(
             &client_root,
             "dev",
@@ -2427,7 +2517,7 @@ mod tests {
             vec!["dev".to_string()]
         );
 
-        let tx_opts = TxOptions::default();
+        let tx_opts = TxOptions { allow_unsigned: true, ..Default::default() };
         repo_client_install_or_upgrade(
             &client_root,
             "dev",

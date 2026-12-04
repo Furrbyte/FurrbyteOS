@@ -36,7 +36,7 @@ UEFI Firmware (OVMF x86_64)
 | Partition | Layering | Purpose |
 | --- | --- | --- |
 | `p1` | FAT32 ESP | UEFI bootloader + kernel/initramfs or UKI (when signed boot is designed) |
-| `p2` | LUKS2 (`cryptsetup`) -> Btrfs subvolumes (`@`, `@home`, `@snapshots`, `@var_log`) | Encrypted root with atomic snapshot rollback capability |
+| `p2` | LUKS2 (`cryptsetup`) -> Btrfs subvolumes (`@`, `@home`, `@snapshots`, `@var-log`) | Encrypted root with atomic snapshot rollback capability |
 
 ---
 

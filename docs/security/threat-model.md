@@ -1,7 +1,7 @@
 # Security Threat Model — Furrbyte Linux
 
 **Version:** 0.1  
-**Active Scope (M1.0):** Build Pipeline & Supply-Chain Threat Model  
+**Bootstrap scope (M1.0):** Build Pipeline & Supply-Chain Threat Model
 **Planned Scope (M3–M6):** Runtime OS, Package Ecosystem & OPSEC Threat Model *(not yet implemented)*
 
 ---
@@ -32,10 +32,10 @@ Furrbyte Linux in **M1** is a **minimal console bootstrap**, **not** an OPSEC wo
 
 ---
 
-## 3. Planned Threat Model: Runtime & Package Ecosystem (M3–M6 — Not Implemented)
+## 3. Runtime and package ecosystem
 
-Once M3–M6 are implemented, Furrbyte targets protection against:
-- **Repository tampering & rollback attacks:** Ed25519 signed `.fur` repository metadata with monotonic timestamp/epoch rollback checks (`furverify`).
-- **Privilege escalation & lateral movement between apps:** Kernel hardening (KSPP), single MAC framework (SELinux or AppArmor), seccomp filters, namespaces, minimal `systemd` sandboxing.
+The Developer Beta ships the runtime controls described in the [security baseline](security-baseline.md). Threats covered include:
+- **Repository tampering & rollback attacks:** Ed25519 signed `.fur` repository metadata with monotonic timestamp/epoch rollback checks (`furpkg`).
+- **Privilege escalation & lateral movement between apps:** Kernel hardening (KSPP), AppArmor, seccomp filters, namespaces, minimal `systemd` sandboxing.
 - **Physical disk theft / cold-storage exposure:** LUKS2 encrypted root + swap policy, safe key lifecycle management.
 - **Network / DNS metadata leakage (Privacy & Isolated profiles):** Explicit threat boundaries documented per profile without claiming absolute anonymity.

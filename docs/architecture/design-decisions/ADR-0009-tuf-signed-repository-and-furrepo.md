@@ -45,10 +45,10 @@ Milestone M4 requires a cryptographically signed local development repository (`
    ```
    - `index.json` is itself listed in `targets.json` with exact `length` and `sha256`, binding package search/dependency resolution directly to the signed TUF root of trust.
    - Local development private keys live strictly outside Git (e.g., `$WS/keys/tuf-dev/` with mode `0600`). Only initial `1.root.json` (public keys only) is distributed to clients.
-4. **Atomic Publication:** `furrepo publish` stages new metadata files into `<repo>/metadata/.staging-<tx>/` and commits in safe TUF visibility order (`<N>.root.json` -> `targets.json` -> `snapshot.json` -> `timestamp.json` last via atomic `rename(2)`), so clients never see a `timestamp.json` referencing unpublished `snapshot.json`/`targets.json`.
+4. **Atomic publication.** Publishers hold one filesystem lock while building a sibling repository tree. Unchanged files are hard-linked. Updated files are written separately and synced. A Linux directory exchange publishes the complete generation, including the index, targets and metadata. Rebuilding an existing package ID with different bytes requires a new release number. The repository and its staging directory must reside on the same filesystem with hard-link and directory-exchange support.
 5. **Client State & Controllable Test Clock:**
    - Trusted client metadata state is persisted per-repository under `<root>/var/lib/furpkg/repos/<repo_name>/` (`repo.toml`, `root.json`, `timestamp.json`, `snapshot.json`, `targets.json`, `index.json`) and updated atomically only after full verification of all four roles.
-   - Both `furpkg` and `furrepo verify` accept an explicit test clock override (`--now-utc <RFC3339>` or `FURPKG_TEST_NOW_UTC`) so expiration tests never mutate system clocks.
+   - Both `furpkg` and `furrepo verify` accept an explicit test clock override (`--now-utc <RFC3339>`) so expiration tests never mutate system clocks.
 6. **Transport (M4 Scope):** Support `file://` and HTTP/1.1 (`http://127.0.0.1:...` / QEMU private network `http://10.0.2.2:...`) without trusting transport security (all integrity/authenticity comes from TUF Ed25519 + SHA-256). HTTPS transport integrates in M6 once CA certificates and TLS networking are deployed.
 
 ---

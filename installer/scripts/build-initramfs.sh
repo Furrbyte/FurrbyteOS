@@ -122,10 +122,21 @@ if [ "$LIVE_MODE" = "1" ]; then
   [ -f /lib/modules/exfat.ko ] && insmod /lib/modules/exfat.ko 2>/dev/null || true
   [ -f /lib/modules/ntfs3.ko ] && insmod /lib/modules/ntfs3.ko 2>/dev/null || true
   LIVE_MOUNTED=0
+  mount_live_readonly() {
+    type="$(blkid -c /dev/null -o value -s TYPE "$1" 2>/dev/null)" || return 1
+    case "$type" in
+      iso9660|vfat|exfat|ext2) opts=ro ;;
+      ext3|ext4) opts=ro,noload ;;
+      btrfs) opts=ro,nologreplay ;;
+      ntfs|ntfs3) type=ntfs3; opts=ro ;;
+      *) return 1 ;;
+    esac
+    mount -t "$type" -o "$opts" "$1" "$2" 2>/dev/null
+  }
   USB_MOUNTED=0
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     LIVE_DEV="$(blkid -c /dev/null -L FURRBYTE_LIVE 2>/dev/null || true)"
-    if [ -n "$LIVE_DEV" ] && mount -o ro "$LIVE_DEV" /mnt/live 2>/dev/null; then
+    if [ -n "$LIVE_DEV" ] && mount_live_readonly "$LIVE_DEV" /mnt/live; then
       log_msg "[furrbyte-initramfs] Mounted Live media directly from $LIVE_DEV"
       LIVE_MOUNTED=1
       break
@@ -134,18 +145,7 @@ if [ "$LIVE_MODE" = "1" ]; then
       case "$part" in
         /dev/loop*|/dev/dm-*|/dev/ram*) continue ;;
       esac
-      fstype="$(blkid -c /dev/null -o value -s TYPE "$part" 2>/dev/null || true)"
-      case "$fstype" in
-        exfat|vfat|ext4|ext3|ext2|btrfs)
-          mount -t "$fstype" -o ro "$part" /mnt/usb 2>/dev/null || continue
-          ;;
-        ntfs|ntfs3)
-          mount -t ntfs3 -o ro "$part" /mnt/usb 2>/dev/null || continue
-          ;;
-        *)
-          continue
-          ;;
-      esac
+      mount_live_readonly "$part" /mnt/usb || continue
       FOUND_ISO=""
       for cand in /mnt/usb/furrbyte*.iso /mnt/usb/*furrbyte*.iso /mnt/usb/*/*furrbyte*.iso /mnt/usb/*.iso /mnt/usb/*/*.iso; do
         [ -f "$cand" ] || continue
@@ -214,7 +214,7 @@ elif [ -n "$LUKS_UUID" ]; then
       IFS= read -r PASS || PASS=""
       echo ""
     fi
-    if printf '%s' "$PASS" | cryptsetup open --type luks2 "$ENC_DEV" furrbyte_root -; then
+    if printf '%s' "$PASS" | cryptsetup open --key-file - --type luks2 "$ENC_DEV" furrbyte_root; then
       UNLOCKED=1
       break
     else

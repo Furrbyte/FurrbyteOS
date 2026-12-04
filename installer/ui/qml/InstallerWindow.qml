@@ -42,7 +42,7 @@ ApplicationWindow {
 
     readonly property string effectiveLuksPass: samePassCheck.checked ? userPassField.text : passField.text
     readonly property bool userPassMatch: userPassField.text.length >= 1 && userPassField.text === userPassConfirmField.text
-    readonly property bool luksPassValid: effectiveLuksPass.length >= 8
+    readonly property bool luksPassValid: /^[\x20-\x7e]{8,511}$/.test(effectiveLuksPass)
                                           && (samePassCheck.checked || passField.text === passConfirmField.text)
     readonly property bool accountValid: userField.text.trim().length >= 1
                                          && hostField.text.trim().length >= 1
@@ -62,9 +62,8 @@ ApplicationWindow {
 
     function selectedRootPath() {
         var rows = installerBridge.rootPartitionsModel;
-        if (rows && rows.length > 0) {
-            var idx = rootPartCombo.currentIndex >= 0 && rootPartCombo.currentIndex < rows.length ? rootPartCombo.currentIndex : 0;
-            return rows[idx].path || "";
+        if (rows && rootPartCombo.currentIndex >= 0 && rootPartCombo.currentIndex < rows.length) {
+            return rows[rootPartCombo.currentIndex].path || "";
         }
         return "";
     }
@@ -138,15 +137,14 @@ ApplicationWindow {
         target: installerBridge
         function onDisksModelChanged() { selectInitialDisk(); }
         function onDiskInspectionChanged() {
+            rootPartCombo.currentIndex = -1;
             if (isPrefill) {
                 modeIndex = 2;
                 return;
             }
             if (hasAlongsideSpace) {
                 modeIndex = 0;
-            } else if (hasUsePartition) {
-                modeIndex = 1;
-            } else if (!installerBridge.diskWindowsDetected) {
+            } else if (!hasUsePartition && !installerBridge.diskWindowsDetected) {
                 modeIndex = 2;
             } else {
                 modeIndex = 0;
@@ -513,6 +511,7 @@ ApplicationWindow {
                             Label { text: t("Target partition:", "Раздел для системы:"); font.pixelSize: 12; color: "#cfd5dc" }
                             ComboBox {
                                 id: rootPartCombo
+                                currentIndex: -1
                                 Layout.fillWidth: true
                                 model: installerBridge.rootPartitionsModel
                                 textRole: "label"
@@ -627,7 +626,7 @@ ApplicationWindow {
                             id: userPassField
                             Layout.fillWidth: true
                             echoMode: TextInput.Password
-                            text: isPrefill ? "furrbyte" : ""
+                            text: installerBridge.prefillUserPassword
                             placeholderText: t("Used for login and admin prompts", "Для входа в систему и прав администратора")
                         }
 
@@ -636,7 +635,7 @@ ApplicationWindow {
                             id: userPassConfirmField
                             Layout.fillWidth: true
                             echoMode: TextInput.Password
-                            text: isPrefill ? "furrbyte" : ""
+                            text: installerBridge.prefillUserPassword
                             placeholderText: t("Re-enter password", "Введите пароль ещё раз")
                         }
 
@@ -671,7 +670,7 @@ ApplicationWindow {
                             visible: !samePassCheck.checked
                             echoMode: TextInput.Password
                             text: installerBridge.prefillPassphrase
-                            placeholderText: t("Minimum 8 characters", "Минимум 8 символов")
+                            placeholderText: t("8–511 printable ASCII characters, US keyboard", "8–511 печатных ASCII-символов, раскладка США")
                         }
 
                         Label {
@@ -699,10 +698,10 @@ ApplicationWindow {
                           ? t("Please enter matching account passwords.", "Введите и подтвердите пароль пользователя.")
                           : (!luksPassValid
                              ? (samePassCheck.checked
-                                ? t("Password must be at least 8 characters when shared with disk encryption (or uncheck the box to set a separate disk key).",
-                                    "Для общего пароля нужно минимум 8 символов (либо снимите галочку и задайте отдельный ключ шифрования).")
-                                : t("Disk encryption passphrases must match and be at least 8 characters.",
-                                    "Пароли шифрования диска должны совпадать и содержать минимум 8 символов."))
+                                ? t("Use 8–511 printable US keyboard characters, or choose a separate disk password.",
+                                    "Введите от 8 до 511 печатных символов в раскладке США или задайте отдельный пароль диска.")
+                                : t("Enter matching disk passwords of 8–511 printable US keyboard characters.",
+                                    "Введите два одинаковых пароля диска длиной от 8 до 511 печатных символов в раскладке США."))
                              : "")
                 }
 

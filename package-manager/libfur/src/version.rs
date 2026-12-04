@@ -72,9 +72,8 @@ impl FurVersion {
     }
 
     pub fn from_parts(version: &str, release: u64) -> FurResult<Self> {
-        let mut parsed = Self::parse(version)?;
-        parsed.release = Some(release);
-        Ok(parsed)
+        Self::parse(version)?;
+        Self::parse(&format!("{version}-{release}"))
     }
 }
 
@@ -124,6 +123,14 @@ pub fn compare_upstream(a: &str, b: &str) -> Ordering {
     let mut j = 0;
 
     while i < ab.len() || j < bb.len() {
+        // Skip non-alphanumeric separators (`.`, `_`, `+`, `-`)
+        while i < ab.len() && !ab[i].is_ascii_alphanumeric() && ab[i] != b'~' {
+            i += 1;
+        }
+        while j < bb.len() && !bb[j].is_ascii_alphanumeric() && bb[j] != b'~' {
+            j += 1;
+        }
+
         // Handle `~` first: `~` sorts before everything, including end-of-string
         let a_tilde = ab.get(i) == Some(&b'~');
         let b_tilde = bb.get(j) == Some(&b'~');
@@ -138,14 +145,6 @@ pub fn compare_upstream(a: &str, b: &str) -> Ordering {
             } else {
                 Ordering::Greater
             };
-        }
-
-        // Skip non-alphanumeric separators (`.`, `_`, `+`, `-`)
-        while i < ab.len() && !ab[i].is_ascii_alphanumeric() && ab[i] != b'~' {
-            i += 1;
-        }
-        while j < bb.len() && !bb[j].is_ascii_alphanumeric() && bb[j] != b'~' {
-            j += 1;
         }
 
         if i >= ab.len() || j >= bb.len() {
@@ -334,6 +333,8 @@ mod tests {
     #[test]
     fn compares_non_semver_versions() {
         let v = |s: &str| FurVersion::parse(s).unwrap();
+        assert!(v("1.~a") < v("1.~b"));
+        assert!(FurVersion::from_parts("2024-05", 1).unwrap() < FurVersion::from_parts("2024-06", 1).unwrap());
         assert!(v("1.14") > v("1.9"));
         assert!(v("2025c") > v("2025b"));
         assert!(v("1.0~rc1") < v("1.0"));

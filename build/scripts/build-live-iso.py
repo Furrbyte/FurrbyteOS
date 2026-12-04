@@ -6,10 +6,13 @@ Supports deterministic timestamps via --source-date-epoch for reproducible ISO b
 """
 from __future__ import annotations
 
+from package_versions import latest_archives
+
 import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,6 +30,19 @@ def sha256_file(path: Path) -> str:
 
 def run_cmd(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, env=env, text=True, check=check)
+
+
+def verify_no_private_keys(live_root: Path) -> None:
+    roots = [str(live_root / d) for d in ("etc", "root", "home")]
+    # find reports traversal failures on its own exit status, including unreadable trees.
+    names = subprocess.run(
+        ["podman", "unshare", "find", *roots, "-type", "f", "(",
+         "-name", "*.key", "-o", "-name", "*.priv", "-o", "-name", "*.sec",
+         "-o", "-name", "id_ed25519", "-o", "-name", "id_rsa", "-o", "-name", "ssh_host_*_key",
+         ")", "-print0", "-quit"], check=True, stdout=subprocess.PIPE,
+    )
+    if names.stdout:
+        raise RuntimeError("Private key found in staged Live ISO")
 
 
 def discover_kernel_release(boot_dir: Path) -> str:
@@ -92,62 +108,61 @@ def main() -> int:
             "pipefail",
             "-c",
             f"""
-            cp -a '{rootfs}' '{live_root}'
-            install -Dm0755 '{args.installer_bin.resolve()}' '{live_root}/usr/bin/furrbyte-installer'
-            if chroot '{live_root}' /usr/bin/getent group wheel >/dev/null 2>&1 && \
-               chroot '{live_root}' /usr/bin/getent passwd furuser >/dev/null 2>&1; then
-              chroot '{live_root}' /usr/sbin/usermod -aG wheel furuser || true
+            ROOT={shlex.quote(str(live_root))}
+            cp -a {shlex.quote(str(rootfs))} "$ROOT"
+            install -Dm0755 {shlex.quote(str(args.installer_bin.resolve()))} "$ROOT/usr/bin/furrbyte-installer"
+            if chroot "$ROOT" /usr/bin/getent group wheel >/dev/null 2>&1 && \
+               chroot "$ROOT" /usr/bin/getent passwd furuser >/dev/null 2>&1; then
+              chroot "$ROOT" /usr/sbin/usermod -aG wheel furuser || true
             fi
             # Expose installer shortcut directly on Live Desktop
-            if [ -f '{live_root}/usr/share/applications/org.furrbyte.installer.desktop' ]; then
-              install -d -m 0755 '{live_root}/home/furuser/Desktop'
-              install -m 0755 '{live_root}/usr/share/applications/org.furrbyte.installer.desktop' '{live_root}/home/furuser/Desktop/Install-Furrbyte-Linux.desktop'
-              chown -R 1000:1000 '{live_root}/home/furuser/Desktop'
+            if [ -f "$ROOT/usr/share/applications/org.furrbyte.installer.desktop" ]; then
+              install -d -m 0755 "$ROOT/home/furuser/Desktop"
+              install -m 0755 "$ROOT/usr/share/applications/org.furrbyte.installer.desktop" "$ROOT/home/furuser/Desktop/Install-Furrbyte-Linux.desktop"
+              chown -R 1000:1000 "$ROOT/home/furuser/Desktop"
             fi
             # Live-ISO-only UX overrides (never packaged in .fur, so installed OS enforces SDDM login & Polkit admin auth)
-            install -d -m 0755 '{live_root}/etc/sddm.conf.d'
+            install -d -m 0755 "$ROOT/etc/sddm.conf.d"
             printf '%s\\n' \
               '[Autologin]' \
               'User=furuser' \
               'Session=plasma.desktop' \
               'Relogin=false' \
-              > '{live_root}/etc/sddm.conf.d/20-furrbyte-live-autologin.conf'
-            chmod 0644 '{live_root}/etc/sddm.conf.d/20-furrbyte-live-autologin.conf'
-            install -d -m 0755 '{live_root}/home/furuser/.config'
+              > "$ROOT/etc/sddm.conf.d/20-furrbyte-live-autologin.conf"
+            chmod 0644 "$ROOT/etc/sddm.conf.d/20-furrbyte-live-autologin.conf"
+            install -d -m 0755 "$ROOT/home/furuser/.config"
             printf '%s\\n' \
               '[Daemon]' \
               'Autolock=false' \
               'LockOnResume=false' \
-              > '{live_root}/home/furuser/.config/kscreenlockerrc'
-            chmod 0644 '{live_root}/home/furuser/.config/kscreenlockerrc'
-            chown -R 1000:1000 '{live_root}/home/furuser/.config'
-            install -d -m 0755 '{live_root}/etc/polkit-1/rules.d'
-            chmod 0755 '{live_root}/etc/polkit-1/rules.d'
+              > "$ROOT/home/furuser/.config/kscreenlockerrc"
+            chmod 0644 "$ROOT/home/furuser/.config/kscreenlockerrc"
+            chown -R 1000:1000 "$ROOT/home/furuser/.config"
+            install -d -m 0755 "$ROOT/etc/polkit-1/rules.d"
+            chmod 0755 "$ROOT/etc/polkit-1/rules.d"
             printf '%s\\n' \
               '// Furrbyte Linux Live ISO ONLY (never installed to target OS)' \
               'polkit.addRule(function(action, subject) {{' \
-              '    if (subject.user == "furuser" && subject.isInGroup("wheel")) {{' \
+              '    if (["org.furrbyte.installer.install", "org.furrbyte.pkg.manage", "org.furrbyte.pkg.list"].indexOf(action.id) >= 0 && subject.user == "furuser" && subject.isInGroup("wheel")) {{' \
               '        return polkit.Result.YES;' \
               '    }}' \
               '}});' \
-              > '{live_root}/etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules'
-            chmod 0644 '{live_root}/etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules'
+              > "$ROOT/etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules"
+            chmod 0644 "$ROOT/etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules"
             # Sanitize identity, live fstab (OverlayFS root), & ensure ZERO private keys leak into the Live ISO
-            : > '{live_root}/etc/machine-id'
-            printf '# Furrbyte Linux Live ISO (OverlayFS root)\\n' > '{live_root}/etc/fstab'
-            rm -rf '{live_root}/var/log/journal'/* '{live_root}/tmp'/* '{live_root}/var/tmp'/* '{live_root}/root/.bash_history' '{live_root}/home/furuser/.bash_history'
-            # Fail closed if any private key exists inside sanitized live rootfs
-            if find '{live_root}/etc' '{live_root}/root' '{live_root}/home' -type f -name '*.key' | grep -q .; then
-              echo "FATAL: Private key found inside live rootfs!" >&2
-              exit 1
-            fi
+            : > "$ROOT/etc/machine-id"
+            printf '# Furrbyte Linux Live ISO (OverlayFS root)\\n' > "$ROOT/etc/fstab"
+            rm -rf "$ROOT/var/log/journal"/* "$ROOT/tmp"/* "$ROOT/var/tmp"/* "$ROOT/root/.bash_history" "$ROOT/home/furuser/.bash_history"
             for p in etc/machine-id etc/fstab etc/group etc/gshadow etc/group- etc/gshadow- etc/sddm.conf.d etc/sddm.conf.d/20-furrbyte-live-autologin.conf etc/polkit-1/rules.d etc/polkit-1/rules.d/49-furrbyte-live-nopasswd.rules usr/bin/furrbyte-installer home/furuser/.config home/furuser/.config/kscreenlockerrc home/furuser/Desktop home/furuser/Desktop/Install-Furrbyte-Linux.desktop; do
-              [ -e "{live_root}/$p" ] && touch -h -d '@{epoch}' "{live_root}/$p" || true
+              [ -e "$ROOT/$p" ] && touch -h -d '@{epoch}' "$ROOT/$p" || true
             done
             """,
         ],
         check=True,
     )
+
+    verify_no_private_keys(live_root)
+    private_keys_present = False
 
     kernel_rel = (
         discover_kernel_release(live_root / "boot")
@@ -161,13 +176,9 @@ def main() -> int:
     shutil.copy2(args.initramfs.resolve(), iso_tree / "live" / "initramfs.img")
 
     # Collect latest signed .fur per package name (avoiding duplicate versions of the same package)
-    latest_by_pkg: dict[str, Path] = {}
-    for pdir in args.packages_dir:
-        for fp in sorted(pdir.resolve().glob("*.fur")):
-            stem = fp.name.removesuffix("-x86_64.fur")
-            parts = stem.rsplit("-", 2)
-            pkg_name = parts[0] if len(parts) == 3 else stem
-            latest_by_pkg[pkg_name] = fp
+    latest_by_pkg = latest_archives(
+        fp for pdir in args.packages_dir for fp in sorted(pdir.resolve().glob("*.fur"))
+    )
 
     for pkg_name, fp in sorted(latest_by_pkg.items()):
         shutil.copy2(fp, iso_tree / "packages" / fp.name)
@@ -243,18 +254,18 @@ def main() -> int:
             "pipefail",
             "-c",
             f"""
-            ROOT='{live_root}'
+            ROOT={shlex.quote(str(live_root))}
             export SOURCE_DATE_EPOCH='{epoch}'
             export TZ=UTC
-            cp '{grub_cfg}' "$ROOT/tmp/live-grub.cfg"
+            cp {shlex.quote(str(grub_cfg))} "$ROOT/tmp/live-grub.cfg"
             touch -d '@{epoch}' "$ROOT/tmp/live-grub.cfg"
             chroot "$ROOT" /usr/bin/env SOURCE_DATE_EPOCH='{epoch}' TZ=UTC /usr/bin/grub-mkstandalone \
               -O x86_64-efi \
               -o /tmp/BOOTX64.EFI \
               --modules="part_gpt part_msdos ext2 btrfs fat iso9660 search search_label search_fs_uuid linux normal serial terminal terminfo configfile echo all_video efi_gop" \
               "boot/grub/grub.cfg=/tmp/live-grub.cfg"
-            cp "$ROOT/tmp/BOOTX64.EFI" '{efi_boot_bin}'
-            touch -d '@{epoch}' '{efi_boot_bin}'
+            cp "$ROOT/tmp/BOOTX64.EFI" {shlex.quote(str(efi_boot_bin))}
+            touch -d '@{epoch}' {shlex.quote(str(efi_boot_bin))}
             rm -f "$ROOT/tmp/live-grub.cfg" "$ROOT/tmp/BOOTX64.EFI"
             """,
         ],
@@ -271,9 +282,7 @@ def main() -> int:
         text=True,
         capture_output=True,
     )
-    if mkfs_inv.returncode != 0:
-        print(f"[M9] NOTE: mkfs.vfat --invariant failed ({mkfs_inv.stderr.strip()}); falling back to volume-id format")
-        run_cmd(["mkfs.vfat", "-F", "16", "-i", "46555252", "-n", "EFIBOOT", str(efiboot_img)], env=env_mt)
+    mkfs_inv.check_returncode()
     run_cmd(["mmd", "-i", str(efiboot_img), "::/EFI", "::/EFI/BOOT"], env=env_mt)
     run_cmd(["mcopy", "-m", "-i", str(efiboot_img), str(efi_boot_bin), "::/EFI/BOOT/BOOTX64.EFI"], env=env_mt)
     iso_efi_boot = iso_tree / "EFI" / "BOOT"
@@ -321,7 +330,7 @@ def main() -> int:
         "kernel_release": kernel_rel,
         "embedded_packages_count": len(latest_by_pkg),
         "sanitized_machine_id": True,
-        "private_keys_present": False,
+        "private_keys_present": private_keys_present,
         "live_autologin": True,
     }
     report_path = out_iso.with_suffix(".json")

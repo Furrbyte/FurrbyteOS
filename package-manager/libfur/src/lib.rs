@@ -242,10 +242,18 @@ mod integration_tests {
         // User edits config file
         fs::write(root.join("etc/tool.conf"), b"mode=user-custom\n").unwrap();
 
+        crate::tx::set_test_fault(Some("after_backup"));
+        let interrupted = upgrade_packages(&root, &[fur_v2.clone()], &dev_opts, ArchiveLimits::default());
+        crate::tx::set_test_fault(None);
+        assert!(matches!(interrupted, Err(FurError::InjectedFault(_))));
+        assert!(recover_root(&root, false).unwrap().recovered);
+        assert!(!recover_root(&root, false).unwrap().recovered);
+        assert_eq!(fs::read(root.join("usr/bin/tool")).unwrap(), b"TOOL_V1");
+
         // Simulate crash mid-upgrade before DB commit, verify blocked new ops, then recover -> back to v1!
-        std::env::set_var("FURPKG_INJECT_FAULT", "before_db_commit");
+        crate::tx::set_test_fault(Some("before_db_commit"));
         let err = upgrade_packages(&root, &[fur_v2.clone()], &dev_opts, ArchiveLimits::default());
-        std::env::remove_var("FURPKG_INJECT_FAULT");
+        crate::tx::set_test_fault(None);
         assert!(matches!(err, Err(FurError::InjectedFault(_))));
 
         // Subsequent op must be blocked until recover
@@ -269,6 +277,53 @@ mod integration_tests {
         assert!(root.join("usr/share/tool/new.txt").is_file());
         assert_eq!(fs::read(root.join("etc/tool.conf")).unwrap(), b"mode=user-custom\n");
         assert_eq!(fs::read(root.join("etc/tool.conf.furnew")).unwrap(), b"mode=v2\n");
+
+        fs::remove_file(root.join("etc/tool.conf.furnew")).unwrap();
+        info_v2.release += 1;
+        let rebuild = tmp.path().join("tool-2.0-2.fur");
+        pack_package(&st_v2, &info_v2, &rebuild, None, ArchiveLimits::default()).unwrap();
+        upgrade_packages(&root, &[rebuild], &dev_opts, ArchiveLimits::default()).unwrap();
+        assert_eq!(fs::read(root.join("etc/tool.conf")).unwrap(), b"mode=user-custom\n");
+        assert!(!root.join("etc/tool.conf.furnew").exists());
+    }
+
+    #[test]
+    fn batch_rolls_back_prior_packages_and_can_transfer_file_ownership() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        init_root(&root, false).unwrap();
+        let opts = TxOptions { allow_unsigned: true, ..Default::default() };
+        let build = |name: &str, version: &str, files: &[(&str, &[u8])]| {
+            let stage = tmp.path().join(format!("{name}-{version}"));
+            for (path, content) in files {
+                write_file_with_mode(&stage.join(path), content, 0o644);
+            }
+            let mut info = sample_info(name, version, 1);
+            if name == "second" { info.config_files.push("etc/second.conf".into()); }
+            let package = stage.with_extension("fur");
+            pack_package(&stage, &info, &package, None, ArchiveLimits::default()).unwrap();
+            package
+        };
+        let a1 = build("first", "1", &[("usr/share/moved", b"before"), ("usr/share/first", b"old")]);
+        let b1 = build("second", "1", &[("etc/second.conf", b"default")]);
+        install_packages(&root, &[a1, b1], &opts, ArchiveLimits::default()).unwrap();
+        let a2 = build("first", "2", &[("usr/share/first", b"new")]);
+        let b2 = build("second", "2", &[("etc/second.conf", b"updated"), ("usr/share/moved", b"after")]);
+        fs::write(root.join("etc/second.conf"), b"user").unwrap();
+        let conflict = root.join("etc/second.conf.furnew");
+        fs::create_dir(&conflict).unwrap();
+        let batch = [a2, b2];
+        assert!(upgrade_packages(&root, &batch, &opts, ArchiveLimits::default()).is_err());
+        assert_eq!(fs::read(root.join("usr/share/first")).unwrap(), b"old");
+        assert_eq!(fs::read(root.join("usr/share/moved")).unwrap(), b"before");
+        assert!(!recover_root(&root, false).unwrap().recovered);
+        let db = open_db(&root, false).unwrap();
+        assert_eq!(get_package(&db, "first").unwrap().unwrap().version, "1");
+        fs::remove_dir(conflict).unwrap();
+        upgrade_packages(&root, &batch, &opts, ArchiveLimits::default()).unwrap();
+        assert_eq!(fs::read(root.join("usr/share/moved")).unwrap(), b"after");
+        assert!(get_package_files(&db, "second").unwrap().iter().any(|e| e.path == "usr/share/moved"));
+        assert!(!get_package_files(&db, "first").unwrap().iter().any(|e| e.path == "usr/share/moved"));
     }
 
     #[test]
@@ -360,9 +415,9 @@ mod integration_tests {
         };
 
         for fault in ["after_prepare", "mid_apply", "before_db_commit"] {
-            std::env::set_var("FURPKG_INJECT_FAULT", fault);
+            crate::tx::set_test_fault(Some(fault));
             let res = install_packages(&root, &[fur1.clone()], &dev_opts, ArchiveLimits::default());
-            std::env::remove_var("FURPKG_INJECT_FAULT");
+            crate::tx::set_test_fault(None);
             assert!(matches!(res, Err(FurError::InjectedFault(_))), "fault={fault}");
 
             let rec = recover_root(&root, false).unwrap();
@@ -373,19 +428,19 @@ mod integration_tests {
         }
 
         // Fault after_db_commit rolls forward cleanly
-        std::env::set_var("FURPKG_INJECT_FAULT", "after_db_commit");
+        crate::tx::set_test_fault(Some("after_sqlite_commit"));
         let res = install_packages(&root, &[fur1.clone()], &dev_opts, ArchiveLimits::default());
-        std::env::remove_var("FURPKG_INJECT_FAULT");
+        crate::tx::set_test_fault(None);
         assert!(matches!(res, Err(FurError::InjectedFault(_))));
         let rec = recover_root(&root, false).unwrap();
         assert!(rec.recovered);
-        assert_eq!(rec.previous_state.as_deref(), Some("Committed"));
+        assert_eq!(rec.previous_state.as_deref(), Some("Applying"));
         assert!(verify_installed(&root, Some("fp"), false).unwrap().passed);
 
         // Fault mid-remove rolls back cleanly, preserving installed package & files
-        std::env::set_var("FURPKG_INJECT_FAULT", "before_db_commit");
+        crate::tx::set_test_fault(Some("before_db_commit"));
         let res = remove_packages(&root, &["fp".to_string()], &dev_opts);
-        std::env::remove_var("FURPKG_INJECT_FAULT");
+        crate::tx::set_test_fault(None);
         assert!(matches!(res, Err(FurError::InjectedFault(_))));
         let rec = recover_root(&root, false).unwrap();
         assert!(rec.recovered);

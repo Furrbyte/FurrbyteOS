@@ -33,8 +33,6 @@ struct Cli {
 
 #[derive(Args)]
 struct LuksPassphrase {
-    #[arg(long, required_unless_present_any = ["luks_passphrase_stdin", "passwords_json_stdin"], conflicts_with_all = ["luks_passphrase_stdin", "passwords_json_stdin"])]
-    luks_passphrase: Option<String>,
     /// Read the passphrase from standard input up to EOF.
     #[arg(long, conflicts_with = "passwords_json_stdin")]
     luks_passphrase_stdin: bool,
@@ -44,29 +42,21 @@ struct LuksPassphrase {
 }
 
 impl LuksPassphrase {
-    fn resolve(
-        self,
-        default_user_pw: String,
-        default_root_pw: String,
-    ) -> Result<(String, String, String), Box<dyn std::error::Error>> {
-        if let Some(value) = self.luks_passphrase {
-            return Ok((value, default_user_pw, default_root_pw));
+    fn resolve(self) -> Result<(String, String, String), Box<dyn std::error::Error>> {
+        if !self.luks_passphrase_stdin && !self.passwords_json_stdin {
+            return Err("supply secrets using --passwords-json-stdin or a planning passphrase using --luks-passphrase-stdin".into());
         }
         let mut raw = String::new();
         io::stdin().read_to_string(&mut raw)?;
         if self.passwords_json_stdin {
             let parsed = parse_passwords_json(&raw)?;
-            let u = parsed
-                .user_password
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_user_pw);
-            let r = parsed
-                .root_password
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_root_pw);
-            return Ok((parsed.luks_passphrase, u, r));
+            return Ok((parsed.luks_passphrase, parsed.user_password.unwrap_or_default(), parsed.root_password.unwrap_or_default()));
         }
-        Ok((raw, default_user_pw, default_root_pw))
+        if raw.ends_with('\n') {
+            raw.pop();
+            if raw.ends_with('\r') { raw.pop(); }
+        }
+        Ok((raw, String::new(), String::new()))
     }
 }
 
@@ -139,10 +129,6 @@ enum Cmd {
         hostname: String,
         #[arg(long, default_value = "furuser")]
         username: String,
-        #[arg(long, default_value = "furrbyte")]
-        user_password: String,
-        #[arg(long, default_value = "furrbyte-root")]
-        root_password: String,
         #[command(flatten)]
         luks_passphrase: LuksPassphrase,
         #[arg(long, default_value = "UTC")]
@@ -201,7 +187,7 @@ fn run(cli: Cli) -> Result<String, Box<dyn std::error::Error>> {
             esp_mib,
             luks_passphrase,
         } => {
-            let (luks_pass, _, _) = luks_passphrase.resolve(String::new(), String::new())?;
+            let (luks_pass, _, _) = luks_passphrase.resolve()?;
             let req = InstallRequest {
                 target_device,
                 expect_serial,
@@ -237,8 +223,6 @@ fn run(cli: Cli) -> Result<String, Box<dyn std::error::Error>> {
             boot_mib,
             hostname,
             username,
-            user_password,
-            root_password,
             luks_passphrase,
             timezone,
             locale,
@@ -250,7 +234,7 @@ fn run(cli: Cli) -> Result<String, Box<dyn std::error::Error>> {
             confirm_destructive_format,
             report_out,
         } => {
-            let (luks_pass, user_pw, root_pw) = luks_passphrase.resolve(user_password, root_password)?;
+            let (luks_pass, user_pw, root_pw) = luks_passphrase.resolve()?;
             let req = InstallRequest {
                 target_device,
                 expect_serial,

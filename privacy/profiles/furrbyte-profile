@@ -5,6 +5,39 @@ set -euo pipefail
 PROFILE_DIR="/etc/furrbyte/profiles"
 STATE_FILE="/etc/furrbyte/active-profile"
 
+# Save the current resolver file or symlink before activating the private DNS stub.
+configure_dns() {
+  local profile="$1" backup=/etc/furrbyte/resolv.conf.before-privacy
+  local resolver=/run/systemd/resolved.conf.d/90-furrbyte-privacy.conf
+  local nm=/run/NetworkManager/conf.d/90-furrbyte-privacy.conf
+  if [ "$profile" = privacy ]; then
+    mkdir -p /etc/furrbyte /run/systemd/resolved.conf.d /run/NetworkManager/conf.d
+    if [ ! -e "$backup" ] && [ ! -L "$backup" ]; then
+      if [ -e /etc/resolv.conf ] || [ -L /etc/resolv.conf ]; then
+        cp -aT --no-dereference /etc/resolv.conf "$backup.tmp"
+      else
+        : > "$backup.tmp"
+      fi
+      mv -T "$backup.tmp" "$backup"
+    fi
+    printf '%s\n' '[main]' 'dns=none' 'rc-manager=unmanaged' > "$nm.tmp"
+    mv -T "$nm.tmp" "$nm"
+    printf '%s\n' '[Resolve]' 'DNS=' 'DNS=9.9.9.9#dns.quad9.net 149.112.112.112#dns.quad9.net' \
+      'Domains=~.' 'FallbackDNS=' 'DNSOverTLS=yes' 'LLMNR=no' 'MulticastDNS=no' > "$resolver.tmp"
+    mv -T "$resolver.tmp" "$resolver"
+    systemctl restart systemd-resolved.service
+    ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf.furrbyte-tmp
+    mv -Tf /etc/resolv.conf.furrbyte-tmp /etc/resolv.conf
+  elif [ -e "$backup" ] || [ -L "$backup" ]; then
+    rm -f -- "$resolver" "$nm"
+    mv -Tf "$backup" /etc/resolv.conf
+    if systemctl is-active --quiet systemd-resolved.service; then systemctl restart systemd-resolved.service; fi
+  else
+    return 0
+  fi
+  if systemctl is-active --quiet NetworkManager.service; then nmcli general reload; fi
+}
+
 usage() {
   echo "Usage: furrbyte-profile <status|apply <everyday|privacy|isolated>>" >&2
   exit 2
@@ -28,6 +61,20 @@ case "$CMD" in
       echo "nft_binary=missing"
     fi
     ;;
+  restore)
+    PROFILE="$(cat "$STATE_FILE" 2>/dev/null || true)"
+    case "$PROFILE" in everyday|privacy|isolated) ;; *) PROFILE=everyday ;; esac
+    if "$0" apply "$PROFILE"; then exit 0; fi
+    echo "Firewall profile unavailable; blocking non-loopback traffic." >&2
+    nft -f - <<'NFT'
+flush ruleset
+table inet furrbyte_filter {
+    chain input { type filter hook input priority 0; policy drop; iifname "lo" accept; }
+    chain forward { type filter hook forward priority 0; policy drop; }
+    chain output { type filter hook output priority 0; policy drop; oifname "lo" accept; }
+}
+NFT
+    ;;
   apply)
     if [ "$#" -ne 2 ]; then
       usage
@@ -46,8 +93,17 @@ case "$CMD" in
       exit 1
     fi
     nft -f "$NFT_FILE"
+    nft list chain inet furrbyte_filter input >/dev/null
+    nft list chain inet furrbyte_filter output >/dev/null
+    configure_dns "$PROFILE"
     mkdir -p /etc/furrbyte
-    printf '%s\n' "$PROFILE" > "$STATE_FILE"
+    tmp="$(mktemp "${STATE_FILE}.XXXXXX")"
+    trap 'rm -f -- "$tmp"' EXIT
+    printf '%s\n' "$PROFILE" > "$tmp"
+    chmod 0644 "$tmp"
+    sync -f "$tmp"
+    mv -T -- "$tmp" "$STATE_FILE"
+    sync -f "$(dirname "$STATE_FILE")"
     echo "APPLIED_PROFILE=${PROFILE}"
     ;;
   *)

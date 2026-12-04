@@ -87,7 +87,7 @@ def load_build_plan(path: Path) -> tuple[int | None, list[str], list[BuildStep]]
     return schema_version, stages, steps
 
 
-def validate_manifests(sources_path: Path, plan_path: Path) -> ManifestReport:
+def validate_manifests(sources_path: Path, plan_path: Path | None) -> ManifestReport:
     """Validate `sources.lock`, `m1-build-plan.toml`, references, stage monotonicity, and acyclicity."""
     errors: list[str] = []
     warnings: list[str] = []
@@ -108,7 +108,7 @@ def validate_manifests(sources_path: Path, plan_path: Path) -> ManifestReport:
         )
 
     try:
-        plan_schema, stages, steps = load_build_plan(plan_path)
+        plan_schema, stages, steps = load_build_plan(plan_path) if plan_path is not None else (1, [], [])
     except (OSError, tomllib.TOMLDecodeError, ValueError, TypeError) as exc:
         return ManifestReport(
             valid=False,
@@ -126,7 +126,7 @@ def validate_manifests(sources_path: Path, plan_path: Path) -> ManifestReport:
         errors.append(f"Unsupported sources.lock schema_version={src_schema!r} (expected 1).")
     if plan_schema != 1:
         errors.append(f"Unsupported m1-build-plan.toml schema_version={plan_schema!r} (expected 1).")
-    if not stages:
+    if plan_path is not None and not stages:
         errors.append("Build plan must define a non-empty 'stages' list.")
 
     seen_source_ids: set[str] = set()
@@ -248,7 +248,7 @@ def validate_manifests(sources_path: Path, plan_path: Path) -> ManifestReport:
                 used_sources.add(src_id)
 
     unused_sources = sorted(seen_source_ids - used_sources)
-    if unused_sources:
+    if plan_path is not None and unused_sources:
         errors.append(
             f"Orphan source(s) in sources.lock not referenced by any build step: {', '.join(unused_sources)}"
         )
