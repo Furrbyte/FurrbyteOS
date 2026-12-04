@@ -54,14 +54,18 @@ def main() -> int:
     luks_pass = "furrbyte-dualboot-pass"
     checks: list[dict[str, Any]] = []
 
+    error_msg: str | None = None
+
     def write_report(passed: bool) -> None:
-        report = {
+        report: dict[str, Any] = {
             "schema_version": 1,
             "verified_at_utc": datetime.now(timezone.utc).isoformat(),
             "iso_path": str(iso_path),
             "passed": passed,
             "checks": checks,
         }
+        if error_msg:
+            report["error"] = error_msg
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     def record(cid: str, ok: bool, summary: str) -> None:
@@ -72,7 +76,10 @@ def main() -> int:
             raise AssertionError(f"[{cid}] {summary}")
 
     passed = False
-    with tempfile.TemporaryDirectory(prefix="furrbyte-dualboot-", dir=str(ws / "tmp")) as tmp_str:
+    p3_hash = ""
+    p4_hash = ""
+    try:
+      with tempfile.TemporaryDirectory(prefix="furrbyte-dualboot-", dir=str(ws / "tmp")) as tmp_str:
         tmp = Path(tmp_str)
         vars_shared = tmp / "OVMF_VARS_dualboot.fd"
         shutil.copy2(args.ovmf_vars, vars_shared)
@@ -138,16 +145,29 @@ def main() -> int:
                 "sha256sum /tmp/wesp/EFI/Microsoft/Boot/bootmgfw.efi /tmp/wesp/EFI/BOOT/BOOTX64.EFI > /tmp/win-hashes.txt\n"
                 "umount /tmp/wesp\n"
                 "dd if=/dev/urandom bs=1M count=8 of=/dev/vda3 conv=fsync status=none\n"
+                "P3_MB=$(( $(blockdev --getsize64 /dev/vda3) / 1048576 ))\n"
+                "dd if=/dev/urandom bs=1M count=1 seek=$(( P3_MB - 1 )) of=/dev/vda3 conv=notrunc,fsync status=none\n"
                 "dd if=/dev/urandom bs=1M count=8 of=/dev/vda4 conv=fsync status=none\n"
-                "dd if=/dev/vda3 bs=1M count=8 status=none | sha256sum | awk '{print \"P3_HASH=\" $1}' >> /tmp/win-hashes.txt\n"
-                "dd if=/dev/vda4 bs=1M count=8 status=none | sha256sum | awk '{print \"P4_HASH=\" $1}' >> /tmp/win-hashes.txt\n"
+                "P4_MB=$(( $(blockdev --getsize64 /dev/vda4) / 1048576 ))\n"
+                "dd if=/dev/urandom bs=1M count=1 seek=$(( P4_MB - 1 )) of=/dev/vda4 conv=notrunc,fsync status=none\n"
+                "sha256sum /dev/vda3 | awk '{print \"P3_HASH=\" $1}' >> /tmp/win-hashes.txt\n"
+                "sha256sum /dev/vda4 | awk '{print \"P4_HASH=\" $1}' >> /tmp/win-hashes.txt\n"
                 "cat /tmp/win-hashes.txt\n"
                 "echo WIN_LAYOUT_READY=1\n"
                 "WINEOF\n"
                 "bash /tmp/win_setup.sh"
             )
-            rc_win, out_win = sess.run_cmd(win_setup, timeout=60.0)
-            record("dualboot-simulated-windows-gpt-seeded", rc_win == 0 and "WIN_LAYOUT_READY=1" in out_win, "Seeded simulated Windows 11 GPT disk (100M ESP + MSR + 4G C: + 25G middle gap + 512M WinRE)")
+            rc_win, out_win = sess.run_cmd(win_setup, timeout=180.0)
+            for line in out_win.splitlines():
+                if line.startswith("P3_HASH="):
+                    p3_hash = line.split("=", 1)[1].strip()
+                elif line.startswith("P4_HASH="):
+                    p4_hash = line.split("=", 1)[1].strip()
+            record(
+                "dualboot-simulated-windows-gpt-seeded",
+                rc_win == 0 and "WIN_LAYOUT_READY=1" in out_win and len(p3_hash) == 64 and len(p4_hash) == 64,
+                "Seeded simulated Windows 11 GPT disk (100M ESP + MSR + 4G C: + 25G middle gap + 512M WinRE) and hashed FULL p3 & p4 partitions",
+            )
 
             rc_ins, out_ins = sess.run_cmd("furrbyte-installer inspect-disk --device /dev/vda")
             ins_ok = False
@@ -234,8 +254,8 @@ def main() -> int:
                 "umount /tmp/wesp2\n"
                 "test \"$NEW_MGFW\" = \"$OLD_MGFW\"\n"
                 "test \"$NEW_BOOTX64\" = \"$OLD_BOOTX64\"\n"
-                "NEW_P3=$(dd if=/dev/vda3 bs=1M count=8 status=none | sha256sum | awk '{print $1}')\n"
-                "NEW_P4=$(dd if=/dev/vda4 bs=1M count=8 status=none | sha256sum | awk '{print $1}')\n"
+                "NEW_P3=$(sha256sum /dev/vda3 | awk '{print $1}')\n"
+                "NEW_P4=$(sha256sum /dev/vda4 | awk '{print $1}')\n"
                 "OLD_P3=$(awk -F= '/^P3_HASH=/{print $2}' /tmp/win-hashes.txt)\n"
                 "OLD_P4=$(awk -F= '/^P4_HASH=/{print $2}' /tmp/win-hashes.txt)\n"
                 "test \"$NEW_P3\" = \"$OLD_P3\"\n"
@@ -245,7 +265,7 @@ def main() -> int:
                 "CHKEOF\n"
                 "bash /tmp/chk_win.sh"
             )
-            rc_chk, out_chk = sess.run_cmd(verify_win, timeout=45.0)
+            rc_chk, out_chk = sess.run_cmd(verify_win, timeout=180.0)
             record("dualboot-windows-untouched-and-grub-chainloader", rc_chk == 0 and "WINDOWS_UNTOUCHED_AND_GRUB_CHAINLOADER_OK=1" in out_chk, "Verified Windows C:/WinRE/bootmgfw.efi/BOOTX64.EFI preserved bit-for-bit, Windows Boot Manager GRUB entry added, and NVRAM Furrbyte Linux registered")
 
             sess.send_line("systemctl poweroff; exit")
@@ -302,6 +322,20 @@ def main() -> int:
             )
             record("dualboot-custom-user-cleanup-and-sudo", rc_usr == 0 and "CUSTOM_USER_AND_SUDO_OK=1" in out_usr, "Verified custom user `alex` has UID 1000 + wheel, live `furuser` removed, and real setuid `sudo` allows %wheel")
 
+            rc_p34, out_p34 = sess2.run_cmd(
+                f"NEW_P3=$(sha256sum /dev/vda3 | awk '{{print $1}}') && "
+                f"NEW_P4=$(sha256sum /dev/vda4 | awk '{{print $1}}') && "
+                f"test \"$NEW_P3\" = \"{p3_hash}\" && "
+                f"test \"$NEW_P4\" = \"{p4_hash}\" && "
+                f"echo PHASE2_FULL_WIN_PART_HASHES_OK=1",
+                timeout=180.0,
+            )
+            record(
+                "dualboot-phase2-full-p3-p4-hashes-unchanged",
+                rc_p34 == 0 and "PHASE2_FULL_WIN_PART_HASHES_OK=1" in out_p34,
+                "Phase 2 re-verified FULL streaming SHA-256 hashes of Windows C: (/dev/vda3) and WinRE (/dev/vda4) bit-for-bit unchanged",
+            )
+
             sess2.send_line("systemctl poweroff; exit")
             deadline = time.monotonic() + 45.0
             while proc2.poll() is None and time.monotonic() < deadline:
@@ -310,8 +344,15 @@ def main() -> int:
             passed = True
         finally:
             close_qemu(proc2, sess2)
+    except Exception as exc:
+        passed = False
+        error_msg = f"{type(exc).__name__}: {exc}"
+        if not checks or checks[-1]["status"] != "FAIL":
+            checks.append({"id": "dualboot-unhandled-error", "status": "FAIL", "summary": error_msg})
+        print(f"ERROR: {error_msg}", file=sys.stderr, flush=True)
+    finally:
+        write_report(passed)
 
-    write_report(passed)
     print(f"Beta 1 Dual-Boot Alongside Windows Verification: {'PASS' if passed else 'FAIL'}")
     return 0 if passed else 2
 

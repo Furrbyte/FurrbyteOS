@@ -55,6 +55,17 @@ import os
 import re
 from pathlib import Path
 
+# Explicit allowlist of documented rootless-userns/chroot-only systemd test failures (Issue #18).
+EXPECTED_CHROOT_FAILURES = {
+    "test-mount-util",
+    "test-mountpoint-util",
+    "test-sd-device",
+    "test-sd-device-monitor",
+    "test-capability-util",
+    "test-format-table",
+    "test-execute",
+}
+
 text = Path(os.environ["LOG_FILE"]).read_text(encoding="utf-8", errors="replace")
 def grab(label: str) -> int:
     m = re.search(rf"^{label}:\s+(\d+)", text, re.MULTILINE)
@@ -66,27 +77,64 @@ expected_fail = grab("Expected Fail")
 skipped = grab("Skipped")
 timeout = grab("Timeout")
 rc = int(os.environ["TEST_RC"])
+
+# Parse failing/timed-out test identifiers from meson test output.
+failed_tests: list[str] = []
+seen: set[str] = set()
+summary_section = text.split("Summary of Failures:", 1)[1] if "Summary of Failures:" in text else text
+for line in summary_section.splitlines():
+    m = re.match(r"^\s*\d+/\d+\s+(.+?)\s+(?:FAIL|TIMEOUT)\b", line)
+    if m:
+        raw_name = m.group(1).strip()
+        if raw_name not in seen:
+            seen.add(raw_name)
+            failed_tests.append(raw_name)
+
+def _short_name(raw: str) -> str:
+    # Normalize e.g. "systemd:core / test-execute" or "systemd:test-mount-util" -> "test-execute"
+    tail = raw.rsplit("/", 1)[-1].strip()
+    return tail.rsplit(":", 1)[-1].strip()
+
+unexpected = [t for t in failed_tests if _short_name(t) not in EXPECTED_CHROOT_FAILURES]
+total_bad = fail + timeout
+if rc == 0 and total_bad == 0:
+    status = "passed"
+elif total_bad > 0 and failed_tests and not unexpected:
+    status = "known-chroot-deviations"
+else:
+    status = "unexpected-failures"
+
 summary = {
     "package": "systemd",
-    "status": "passed" if (rc == 0 and fail == 0 and timeout == 0) else "has-failures",
+    "status": status,
     "command": "meson test --num-processes <JOBS> --print-errorlogs",
     "check_exit_code": rc,
     "passed": ok,
-    "failed": fail + timeout,
+    "failed": total_bad,
     "xfail": expected_fail,
     "unsupported": skipped,
-    "notes": "Executed inside rootless userns chroot; any failures related to unprivileged chroot/cgroups must be inspected.",
+    "failed_tests": failed_tests,
+    "expected_chroot_xfail": sorted(EXPECTED_CHROOT_FAILURES),
+    "unexpected_failures": unexpected,
+    "notes": "Fail-closed against explicit rootless-chroot XFAIL allowlist; unexpected failures abort the build.",
 }
 Path(os.environ["STEP_BUILD_DIR"], "upstream-test-summary.json").write_text(
     json.dumps(summary, indent=2) + "\n", encoding="utf-8"
 )
+if unexpected:
+    raise SystemExit(f"Unexpected systemd meson test failure(s): {unexpected}")
+if (rc != 0 or total_bad > 0) and not failed_tests:
+    raise SystemExit(f"systemd meson test exited rc={rc} (fail={fail}, timeout={timeout}) with unparseable failures")
 PY
     ;;
   install)
     cd "${SRC}/build"
     ninja install
-    systemd-machine-id-setup
-    systemctl preset-all
+    # Do NOT generate a fixed build-time /etc/machine-id or bake /etc/systemd/system/*.wants
+    # symlinks into the systemd package payload (Issue #12 / GHSA-p39r-xc96-p6j4).
+    # Systemd generates a unique /etc/machine-id and applies /usr/lib/systemd/system-preset/*.preset
+    # on first boot.
+    rm -f /etc/machine-id
     ;;
   post)
     require_executable /usr/lib/systemd/systemd

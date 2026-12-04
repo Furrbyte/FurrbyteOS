@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Furrbyte Linux TUF v1.0.31 signed repository management CLI"
 
+[features]
+default = []
+test-clock = []
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 clap = { version = "4", features = ["derive"] }

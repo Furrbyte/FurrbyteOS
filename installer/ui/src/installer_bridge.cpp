@@ -319,10 +319,11 @@ QString InstallerBridge::probeDevice(const QString &device) {
 QString InstallerBridge::generatePlan(const QString &device, const QString &serial, const QString &sizeBytes,
                                       const QString &mode, const QString &espPartition, const QString &rootPartition,
                                       const QString &hostname, const QString &username, const QString &userPassword,
-                                      const QString &timezone, const QString &passphrase,
+                                      const QString &timezone, const QString &locale, const QString &passphrase,
                                       const QString &packagesDir, const QString &pubkeyPath) {
     int rc = -1;
     const QString effectiveMode = mode.isEmpty() ? QStringLiteral("wipe-disk") : mode;
+    const QString effectiveLocale = locale.trimmed().isEmpty() ? QStringLiteral("en_US.UTF-8") : locale.trimmed();
     QStringList args = {
         "plan",
         "--target-device", device,
@@ -332,6 +333,7 @@ QString InstallerBridge::generatePlan(const QString &device, const QString &seri
         "--hostname", hostname,
         "--username", username,
         "--timezone", timezone,
+        "--locale", effectiveLocale,
         "--passwords-json-stdin",
         "--packages-dir", packagesDir,
         "--pubkey", pubkeyPath,
@@ -353,7 +355,7 @@ QString InstallerBridge::generatePlan(const QString &device, const QString &seri
 QString InstallerBridge::runInstall(const QString &device, const QString &serial, const QString &sizeBytes,
                                     const QString &mode, const QString &espPartition, const QString &rootPartition,
                                     const QString &hostname, const QString &username, const QString &userPassword,
-                                    const QString &timezone, const QString &passphrase,
+                                    const QString &timezone, const QString &locale, const QString &passphrase,
                                     const QString &packagesDir, const QString &pubkeyPath, bool dryRun) {
     if (!dryRun && m_installSucceeded) {
         m_installSucceeded = false;
@@ -363,6 +365,7 @@ QString InstallerBridge::runInstall(const QString &device, const QString &serial
     emit progressPercentChanged();
 
     const QString effectiveMode = mode.isEmpty() ? QStringLiteral("wipe-disk") : mode;
+    const QString effectiveLocale = locale.trimmed().isEmpty() ? QStringLiteral("en_US.UTF-8") : locale.trimmed();
     QStringList args = {
         "install",
         "--target-device", device,
@@ -372,6 +375,7 @@ QString InstallerBridge::runInstall(const QString &device, const QString &serial
         "--hostname", hostname,
         "--username", username,
         "--timezone", timezone,
+        "--locale", effectiveLocale,
         "--passwords-json-stdin",
         "--packages-dir", packagesDir,
         "--pubkey", pubkeyPath,

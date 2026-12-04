@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
 
 from furrbyte_build.manifest import load_build_plan, load_sources_lock
-from furrbyte_build.models import CheckStatus
 from furrbyte_build.toolchain import (
     EXPECTED_INTERPRETER,
     SysrootLockError,

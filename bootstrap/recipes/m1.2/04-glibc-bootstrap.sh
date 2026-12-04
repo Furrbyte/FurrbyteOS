@@ -61,7 +61,8 @@ case "$PHASE" in
     mkdir -p "$SANITY_DIR"
     cd "$SANITY_DIR"
     echo 'int main(){return 0;}' | "${LFS}/tools/bin/${LFS_TGT}-gcc" -x c - -v -Wl,--verbose -o a.out > dummy.log 2>&1
-    "${LFS}/tools/bin/${LFS_TGT}-readelf" -l a.out | tee readelf.txt | grep -q '\[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2\]'
+    "${LFS}/tools/bin/${LFS_TGT}-readelf" -l a.out > readelf.txt
+    grep -q '\[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2\]' readelf.txt
     grep -E "${LFS}/.*crt[1in]\.o succeeded" dummy.log
     grep -F "attempt to open ${LFS}/usr/lib/libc.so.6 succeeded" dummy.log
     grep -F "found ld-linux-x86-64.so.2 at ${LFS}/usr/lib/ld-linux-x86-64.so.2" dummy.log

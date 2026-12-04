@@ -62,12 +62,12 @@ public:
     Q_INVOKABLE QString generatePlan(const QString &device, const QString &serial, const QString &sizeBytes,
                                      const QString &mode, const QString &espPartition, const QString &rootPartition,
                                      const QString &hostname, const QString &username, const QString &userPassword,
-                                     const QString &timezone, const QString &passphrase,
+                                     const QString &timezone, const QString &locale, const QString &passphrase,
                                      const QString &packagesDir, const QString &pubkeyPath);
     Q_INVOKABLE QString runInstall(const QString &device, const QString &serial, const QString &sizeBytes,
                                    const QString &mode, const QString &espPartition, const QString &rootPartition,
                                    const QString &hostname, const QString &username, const QString &userPassword,
-                                   const QString &timezone, const QString &passphrase,
+                                   const QString &timezone, const QString &locale, const QString &passphrase,
                                    const QString &packagesDir, const QString &pubkeyPath, bool dryRun);
     Q_INVOKABLE void rebootSystem();
 

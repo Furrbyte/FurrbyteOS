@@ -40,14 +40,56 @@ static void broadcast(struct console_fd *cons, int count, const char *s, size_t 
     }
 }
 
+/* Echo masking feedback only on local VT (/dev/tty0), never on serial (avoids leaking length). */
+static void broadcast_vt(struct console_fd *cons, int count, const char *s, size_t len) {
+    for (int i = 0; i < count; i++) {
+        if (cons[i].is_vt) {
+            write_all(cons[i].fd, s, len);
+        }
+    }
+}
+
+static int cmdline_has_serial_ttyS0(void) {
+    int fd = open("/proc/cmdline", O_RDONLY);
+    if (fd < 0) return 0;
+    char buf[4096];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+
+    char *p = buf;
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (*p == '\0') break;
+        char *start = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+        size_t tok_len = (size_t)(p - start);
+        if (tok_len >= 13 && memcmp(start, "console=ttyS0", 13) == 0 &&
+            (tok_len == 13 || start[13] == ',')) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void secure_zero(char *buf, size_t len) {
+    volatile unsigned char *vp = (volatile unsigned char *)buf;
+    for (size_t i = 0; i < len; i++) {
+        vp[i] = 0;
+    }
+}
+
 int main(int argc, char **argv) {
     const char *dev = (argc > 1 && argv[1][0] != '\0') ? argv[1] : "encrypted root";
     const char *attempt = (argc > 2 && argv[2][0] != '\0') ? argv[2] : "1";
+    const int allow_serial = cmdline_has_serial_ttyS0();
     const char *paths[MAX_CONSOLES] = {"/dev/tty0", "/dev/ttyS0"};
+    const int max_paths = allow_serial ? MAX_CONSOLES : 1;
     struct console_fd cons[MAX_CONSOLES];
     int count = 0;
 
-    for (int i = 0; i < MAX_CONSOLES; i++) {
+    for (int i = 0; i < max_paths; i++) {
         int fd = open(paths[i], O_RDWR | O_NOCTTY | O_NONBLOCK);
         if (fd < 0) continue;
         int flags = fcntl(fd, F_GETFL, 0);
@@ -165,13 +207,13 @@ int main(int argc, char **argv) {
             if (ch == 0x7f || ch == 0x08) {
                 if (pass_len > 0) {
                     pass_len--;
-                    broadcast(cons, count, "\b \b", 3);
+                    broadcast_vt(cons, count, "\b \b", 3);
                 }
                 continue;
             }
             if (ch >= 0x20 && pass_len < MAX_PASS_LEN) {
                 pass[pass_len++] = (char)ch;
-                broadcast(cons, count, "*", 1);
+                broadcast_vt(cons, count, "*", 1);
             }
         }
         if (done) break;
@@ -189,6 +231,6 @@ int main(int argc, char **argv) {
     if (rc == 0) {
         write_all(STDOUT_FILENO, pass, pass_len);
     }
-    memset(pass, 0, sizeof(pass));
+    secure_zero(pass, sizeof(pass));
     return rc;
 }

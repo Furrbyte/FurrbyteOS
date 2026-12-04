@@ -57,7 +57,8 @@ case "$PHASE" in
     require_executable /usr/bin/g++
     cd "${SRC}/build"
     echo 'int main(){}' | cc -x c - -v -Wl,--verbose > dummy.log 2>&1
-    readelf -l a.out | grep -q ': /lib64/ld-linux-x86-64.so.2'
+    readelf_out="$(readelf -l a.out)"
+    grep -q ': /lib64/ld-linux-x86-64.so.2' <<<"$readelf_out"
     grep -q -E '/usr/lib.*/S?crt[1in].*succeeded' dummy.log
     grep -q '^ /usr/include' dummy.log
     grep -q 'SEARCH_DIR("/usr/lib")' dummy.log

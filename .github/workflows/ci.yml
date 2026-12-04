@@ -56,3 +56,23 @@ jobs:
               subprocess.run(["bash", "-n", str(path)], check=True)
               print(f"OK: {path}")
           PY
+
+      - name: Forbid host-native CPU flags in bootstrap recipes
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+
+          forbidden = ("-march=native", "--with-gcc-arch=native")
+          violations = []
+          for path in sorted(Path("bootstrap/recipes").rglob("*.sh")):
+              for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                  for token in forbidden:
+                      if token in line:
+                          violations.append(f"{path}:{lineno}: forbidden host-CPU flag '{token}'")
+          if violations:
+              print("\n".join(violations), file=sys.stderr)
+              sys.exit(1)
+          print("OK: zero host-native CPU flags found in bootstrap/recipes/**/*.sh")
+          PY

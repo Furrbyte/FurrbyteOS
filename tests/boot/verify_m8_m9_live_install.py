@@ -77,9 +77,10 @@ def main() -> int:
     luks_pass = "furrbyte-alpha-luks2-pass"
     checks: list[dict[str, Any]] = []
     screenshots: list[str] = []
+    error_msg: str | None = None
 
     def write_report(passed: bool) -> None:
-        report = {
+        report: dict[str, Any] = {
             "schema_version": 1,
             "verified_at_utc": datetime.now(timezone.utc).isoformat(),
             "iso_path": str(iso_path),
@@ -87,6 +88,8 @@ def main() -> int:
             "checks": checks,
             "screenshots": screenshots,
         }
+        if error_msg:
+            report["error"] = error_msg
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     def record(cid: str, ok: bool, summary: str) -> None:
@@ -109,7 +112,9 @@ def main() -> int:
         record(check_id + "-pam-password-helper", rc == 0, "PAM installed the root-owned password helper with the expected mode")
 
     passed = False
-    with tempfile.TemporaryDirectory(prefix="furrbyte-m89-", dir=str(ws / "tmp")) as tmp_str:
+    live_machine_id = ""
+    try:
+      with tempfile.TemporaryDirectory(prefix="furrbyte-m89-", dir=str(ws / "tmp")) as tmp_str:
         tmp = Path(tmp_str)
         vars_live = tmp / "OVMF_VARS_live.fd"
         vars_inst = tmp / "OVMF_VARS_inst.fd"
@@ -153,8 +158,26 @@ def main() -> int:
             sess.send_line("furrbyte-root")
             sess.read_until("# ", timeout=20.0)
 
-            rc_ov, out_ov = sess.run_cmd("findmnt -n -o FSTYPE / && test -s /etc/machine-id && test -z \"$(find /etc /root /home -name '*.key' 2>/dev/null)\" && (mountpoint -q /run/furrbyte-live || (mkdir -p /run/furrbyte-live && mount -o ro LABEL=FURRBYTE_LIVE /run/furrbyte-live)) && echo LIVE_CLEAN_OK")
-            record("m9-live-overlay-and-clean-identity", rc_ov == 0 and "overlay" in out_ov and "LIVE_CLEAN_OK" in out_ov, f"Live root is overlayfs with clean identity & 0 private keys")
+            # Rely on initramfs move-mounting /run/furrbyte-live (never manually mount LABEL=FURRBYTE_LIVE),
+            # and verify /etc/machine-id is a freshly generated 32-hex ID (Issue #15).
+            rc_ov, out_ov = sess.run_cmd(
+                "findmnt -n -o FSTYPE / && "
+                "MID=$(cat /etc/machine-id) && "
+                "echo \"LIVE_MACHINE_ID=$MID\" && "
+                "echo \"$MID\" | grep -qEx '[0-9a-f]{32}' && "
+                "test \"$MID\" != '00000000000000000000000000000000' && "
+                "test -z \"$(find /etc /root /home -name '*.key' -o -name 'ssh_host_*_key' -o -name 'id_ed25519' -o -name 'id_rsa' 2>/dev/null)\" && "
+                "mountpoint -q /run/furrbyte-live && "
+                "echo LIVE_CLEAN_OK"
+            )
+            for line in out_ov.splitlines():
+                if line.startswith("LIVE_MACHINE_ID="):
+                    live_machine_id = line.split("=", 1)[1].strip()
+            record(
+                "m9-live-overlay-and-clean-identity",
+                rc_ov == 0 and "overlay" in out_ov and "LIVE_CLEAN_OK" in out_ov and len(live_machine_id) == 32,
+                "Live root is overlayfs with freshly generated 32-hex machine-id, initramfs-mounted /run/furrbyte-live & 0 private keys",
+            )
 
             if args.screenshots_dir:
                 verify_graphical_boot(sess, live_qmp, "m9-live-plasma")
@@ -255,6 +278,20 @@ def main() -> int:
                 verify_graphical_boot(sess2, installed_qmp, "m8-installed-plasma")
                 record("m8-installed-audio", verify_default_audio_sink(sess2) == 0, "WirePlumber exposed a default audio sink to furuser")
 
+            rc_mid, out_mid = sess2.run_cmd(
+                f"INST_MID=$(cat /etc/machine-id) && "
+                f"echo \"INST_MACHINE_ID=$INST_MID\" && "
+                f"echo \"$INST_MID\" | grep -qEx '[0-9a-f]{{32}}' && "
+                f"test \"$INST_MID\" != '00000000000000000000000000000000' && "
+                f"test \"$INST_MID\" != '{live_machine_id}' && "
+                f"echo UNIQUE_INSTALLED_MACHINE_ID_OK=1"
+            )
+            record(
+                "m8-installed-unique-machine-id",
+                rc_mid == 0 and "UNIQUE_INSTALLED_MACHINE_ID_OK=1" in out_mid,
+                "Installed system generated a unique 32-hex /etc/machine-id distinct from the Live ISO boot",
+            )
+
             rc_fs, out_fs = sess2.run_cmd(
                 "uname -r && openssl version && curl --version | head -n 1 && "
                 "for m in / /home /var/log /.snapshots /boot/efi; do findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS \"$m\" || exit 1; done && "
@@ -342,8 +379,15 @@ def main() -> int:
             passed = True
         finally:
             close_qemu(proc2, sess2)
+    except Exception as exc:
+        passed = False
+        error_msg = f"{type(exc).__name__}: {exc}"
+        if not checks or checks[-1]["status"] != "FAIL":
+            checks.append({"id": "m8-m9-unhandled-error", "status": "FAIL", "summary": error_msg})
+        print(f"ERROR: {error_msg}", file=sys.stderr, flush=True)
+    finally:
+        write_report(passed)
 
-    write_report(passed)
     print(f"M8+M9 Live ISO -> Encrypted Install Verification: {'PASS' if passed else 'FAIL'}")
     return 0 if passed else 2
 

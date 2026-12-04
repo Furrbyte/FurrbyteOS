@@ -1,7 +1,10 @@
 use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
 use libfur::archive::{load_key_file, VerifyOptions};
-use libfur::repo::{repo_add_packages, repo_init, repo_rotate_root, repo_verify_dir};
+use libfur::repo::{
+    repo_add_packages, repo_init_with_force, repo_refresh, repo_rotate_root, repo_verify_dir,
+    RepoRefreshOptions,
+};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -9,6 +12,7 @@ use std::process::ExitCode;
 #[command(name = "furrepo", version, about = "Furrbyte Linux TUF v1.0.31 signed repository tool")]
 struct Cli {
     /// Override current UTC clock (RFC3339) for deterministic expiration testing
+    #[cfg(any(test, feature = "test-clock"))]
     #[arg(long, global = true)]
     now_utc: Option<String>,
 
@@ -24,6 +28,9 @@ enum Commands {
         repo_dir: PathBuf,
         #[arg(long)]
         key_dir: PathBuf,
+        /// Back up and overwrite existing repository metadata and role keys
+        #[arg(long)]
+        force: bool,
         #[arg(long)]
         json: bool,
     },
@@ -53,6 +60,24 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Refresh expiring TUF metadata (always bumps timestamp; optionally snapshot/targets/root)
+    Refresh {
+        #[arg(long)]
+        repo_dir: PathBuf,
+        #[arg(long)]
+        key_dir: PathBuf,
+        /// Also bump and re-sign snapshot.json
+        #[arg(long)]
+        snapshot: bool,
+        /// Also bump and re-sign targets.json (implies --snapshot)
+        #[arg(long)]
+        targets: bool,
+        /// Re-sign root.json with the current root key to extend its expiry without rotating keys
+        #[arg(long)]
+        resign_root: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Rotate the repository root Ed25519 key (produces <N+1>.root.json signed by old & new keys)
     RotateRoot {
         #[arg(long)]
@@ -64,26 +89,39 @@ enum Commands {
     },
 }
 
+#[cfg(any(test, feature = "test-clock"))]
 fn resolve_now(arg: Option<&str>) -> Result<DateTime<Utc>, String> {
-    match arg {
+    let env_override = std::env::var("FURPKG_TEST_NOW_UTC").ok();
+    let effective = arg.or(env_override.as_deref());
+    match effective {
         Some(s) => DateTime::parse_from_rfc3339(s.trim())
             .map(|dt| dt.with_timezone(&Utc))
-            .map_err(|e| format!("invalid --now-utc '{s}': {e}")),
+            .map_err(|e| format!("invalid test clock '{s}': {e}")),
         None => Ok(Utc::now()),
     }
 }
 
+#[cfg(not(any(test, feature = "test-clock")))]
+fn resolve_now() -> Result<DateTime<Utc>, String> {
+    Ok(Utc::now())
+}
+
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
+    #[cfg(any(test, feature = "test-clock"))]
     let now = resolve_now(cli.now_utc.as_deref())?;
+    #[cfg(not(any(test, feature = "test-clock")))]
+    let now = resolve_now()?;
 
     match cli.command {
         Commands::Init {
             repo_dir,
             key_dir,
+            force,
             json,
         } => {
-            let rep = repo_init(&repo_dir, &key_dir, now).map_err(|e| e.to_string())?;
+            let rep = repo_init_with_force(&repo_dir, &key_dir, now, force)
+                .map_err(|e| e.to_string())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep).unwrap());
             } else {
@@ -138,6 +176,34 @@ fn run() -> Result<(), String> {
             } else {
                 println!(
                     "REPO VERIFY PASS: root=v{}, targets=v{}, snapshot=v{}, timestamp=v{}, packages={}",
+                    rep.root_version,
+                    rep.targets_version,
+                    rep.snapshot_version,
+                    rep.timestamp_version,
+                    rep.package_count
+                );
+            }
+        }
+        Commands::Refresh {
+            repo_dir,
+            key_dir,
+            snapshot,
+            targets,
+            resign_root,
+            json,
+        } => {
+            let opts = RepoRefreshOptions {
+                refresh_snapshot: snapshot || targets,
+                refresh_targets: targets,
+                resign_root,
+            };
+            let rep = repo_refresh(&repo_dir, &key_dir, opts, now).map_err(|e| e.to_string())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            } else {
+                println!(
+                    "REFRESHED {} (root=v{}, targets=v{}, snapshot=v{}, timestamp=v{}, packages={})",
+                    rep.repo_dir,
                     rep.root_version,
                     rep.targets_version,
                     rep.snapshot_version,

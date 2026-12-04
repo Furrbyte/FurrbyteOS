@@ -7,7 +7,7 @@ use std::fmt;
 /// Format: `[epoch:]upstream[-release]`
 /// Upstream segments follow RPM/Debian/Arch-style alphanumeric comparison with `~` sorting
 /// before empty/any character (pre-releases like `1.0~rc1 < 1.0`).
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq)]
 pub struct FurVersion {
     pub epoch: u64,
     pub upstream: String,
@@ -90,21 +90,18 @@ impl fmt::Display for FurVersion {
     }
 }
 
+impl PartialEq for FurVersion {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
 impl Ord for FurVersion {
     fn cmp(&self, other: &Self) -> Ordering {
-        match self.epoch.cmp(&other.epoch) {
-            Ordering::Equal => {}
-            non_eq => return non_eq,
-        }
-        match compare_upstream(&self.upstream, &other.upstream) {
-            Ordering::Equal => {}
-            non_eq => return non_eq,
-        }
-        // If either omits release (e.g. constraint `>= 1.14`), compare upstream only when equal
-        match (self.release, other.release) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            _ => Ordering::Equal,
-        }
+        self.epoch
+            .cmp(&other.epoch)
+            .then_with(|| compare_upstream(&self.upstream, &other.upstream))
+            .then_with(|| self.release.cmp(&other.release))
     }
 }
 
@@ -234,7 +231,16 @@ pub struct VersionConstraint {
 
 impl VersionConstraint {
     pub fn matches(&self, candidate: &FurVersion) -> bool {
-        let ord = candidate.cmp(&self.version);
+        let ord = if self.version.release.is_none() {
+            let candidate_no_rel = FurVersion {
+                epoch: candidate.epoch,
+                upstream: candidate.upstream.clone(),
+                release: None,
+            };
+            candidate_no_rel.cmp(&self.version)
+        } else {
+            candidate.cmp(&self.version)
+        };
         match self.op {
             VersionOp::Eq => ord == Ordering::Equal,
             VersionOp::Ne => ord != Ordering::Equal,
@@ -341,7 +347,72 @@ mod tests {
         assert!(v("1.14-2") > v("1.14-1"));
         assert!(v("1:0.9") > v("9.9"));
         assert!(v("2.46.0") > v("2.45"));
-        assert_eq!(v("1.14-1").cmp(&v("1.14")), Ordering::Equal);
+        // Strict total order: None < Some(1) < Some(2)
+        assert_eq!(v("1.14-1").cmp(&v("1.14")), Ordering::Greater);
+        assert_eq!(v("1.14").cmp(&v("1.14-1")), Ordering::Less);
+        assert_ne!(v("1.14-1"), v("1.14"));
+    }
+
+    #[test]
+    fn fur_version_ord_is_total_and_consistent_with_eq() {
+        let v = |s: &str| FurVersion::parse(s).unwrap();
+        let samples = vec![
+            v("1.0~rc1"),
+            v("1.0~rc1-1"),
+            v("1.0"),
+            v("1.00"),
+            v("1.0-1"),
+            v("1.0-2"),
+            v("1.1"),
+            v("1:0.1"),
+            v("1:0.1-1"),
+        ];
+
+        // Reflexivity, antisymmetry, Eq consistency, and transitivity across all triples
+        for a in &samples {
+            assert_eq!(a.cmp(a), Ordering::Equal);
+            assert_eq!(a, a);
+            for b in &samples {
+                let ab = a.cmp(b);
+                let ba = b.cmp(a);
+                assert_eq!(ab, ba.reverse(), "antisymmetry failed for {a} vs {b}");
+                assert_eq!(ab == Ordering::Equal, a == b, "Ord/Eq mismatch for {a} vs {b}");
+                for c in &samples {
+                    if ab != Ordering::Greater && b.cmp(c) != Ordering::Greater {
+                        assert_ne!(
+                            a.cmp(c),
+                            Ordering::Greater,
+                            "transitivity failed for {a} <= {b} <= {c}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Sorting the pathological vector from Issue #19 produces a fully sorted result
+        let mut to_sort = vec![
+            v("1.0-2"),
+            v("1.0"),
+            v("1.0-1"),
+            v("1.0"),
+            v("1.0-2"),
+            v("1.0-1"),
+        ];
+        to_sort.sort();
+        assert_eq!(
+            to_sort,
+            vec![
+                v("1.0"),
+                v("1.0"),
+                v("1.0-1"),
+                v("1.0-1"),
+                v("1.0-2"),
+                v("1.0-2"),
+            ]
+        );
+        for w in to_sort.windows(2) {
+            assert!(w[0] <= w[1]);
+        }
     }
 
     #[test]
@@ -351,5 +422,26 @@ mod tests {
         assert!(d.is_satisfied_by("glibc", &FurVersion::from_parts("2.43", 1).unwrap()));
         assert!(d.is_satisfied_by("glibc", &FurVersion::from_parts("2.44", 1).unwrap()));
         assert!(!d.is_satisfied_by("glibc", &FurVersion::from_parts("2.42", 1).unwrap()));
+
+        // Release-omitted constraints match any release of that upstream version
+        let eq_no_rel = DependencySpec::parse("zlib = 1.14").unwrap();
+        assert!(eq_no_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.14", 1).unwrap()));
+        assert!(eq_no_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.14", 5).unwrap()));
+        assert!(!eq_no_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.15", 1).unwrap()));
+
+        let le_no_rel = DependencySpec::parse("zlib <= 1.14").unwrap();
+        assert!(le_no_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.14", 9).unwrap()));
+        assert!(!le_no_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.15", 1).unwrap()));
+
+        let gt_no_rel = DependencySpec::parse("zlib > 1.14").unwrap();
+        assert!(!gt_no_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.14", 9).unwrap()));
+        assert!(gt_no_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.15", 1).unwrap()));
+
+        // Release-qualified constraints enforce exact release ordering
+        let ge_with_rel = DependencySpec::parse("zlib >= 1.14-2").unwrap();
+        assert!(!ge_with_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.14", 1).unwrap()));
+        assert!(ge_with_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.14", 2).unwrap()));
+        assert!(ge_with_rel.is_satisfied_by("zlib", &FurVersion::from_parts("1.14", 3).unwrap()));
+        assert!(!ge_with_rel.is_satisfied_by("zlib", &FurVersion::parse("1.14").unwrap()));
     }
 }

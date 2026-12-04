@@ -17,6 +17,9 @@ pub const ENTRY_FURINFO: &str = ".FURINFO.toml";
 pub const ENTRY_FURFILES: &str = ".FURFILES.sha256";
 pub const ENTRY_FURSIGN: &str = ".FURSIGN.ed25519";
 pub const DATA_PREFIX: &str = "data/";
+const MAX_TAR_EXT_HEADER_BYTES: u64 = 64 * 1024;
+const MAX_CONSECUTIVE_EXT_HEADERS: usize = 8;
+const MAX_CONSECUTIVE_ZERO_BLOCKS: usize = 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevKeyFile {
@@ -105,10 +108,38 @@ pub fn generate_ed25519_keypair(private_out: &Path, public_out: &Path) -> FurRes
 }
 
 pub(crate) fn write_private_key(path: &Path, bytes: &[u8]) -> FurResult<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut key = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut key = opts.open(path)?;
     key.write_all(bytes)?;
     key.sync_all()?;
+    Ok(())
+}
+
+pub(crate) fn write_private_key_atomic_replace(path: &Path, bytes: &[u8]) -> FurResult<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "key path has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o600));
+    }
+    let mut tmp = builder.tempfile_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    #[cfg(unix)]
+    {
+        File::open(parent)?.sync_all()?;
+    }
     Ok(())
 }
 
@@ -500,6 +531,194 @@ fn collect_staging_entries(
     Ok(())
 }
 
+/// Streaming tar-framing guard that inspects every raw 512-byte tar header BEFORE `tar::Archive`
+/// reads or buffers any entry payload (including GNU LongName/LongLink `L`/`K` and PAX `x`/`g`
+/// extended headers), preventing OOM / decompression bombs prior to signature verification.
+struct GuardedTarReader<R: Read> {
+    inner: R,
+    header_buf: [u8; 512],
+    header_pos: usize,
+    header_len: usize,
+    remaining_data_bytes: u64,
+    total_decompressed: u64,
+    max_total_stream_bytes: u64,
+    max_file_bytes: u64,
+    header_count: usize,
+    max_headers: usize,
+    consecutive_ext_headers: usize,
+    consecutive_zero_blocks: usize,
+}
+
+impl<R: Read> GuardedTarReader<R> {
+    fn new(inner: R, limits: ArchiveLimits) -> Self {
+        let max_file_bytes = limits.max_file_bytes.max(limits.max_metadata_bytes);
+        let max_total_stream_bytes = limits
+            .max_total_bytes
+            .saturating_add(limits.max_metadata_bytes.saturating_mul(2))
+            .saturating_add((limits.max_entries as u64).saturating_mul(1024))
+            .saturating_add(64 * 1024 * 1024);
+        let max_headers = limits.max_entries.saturating_mul(4).saturating_add(64);
+        Self {
+            inner,
+            header_buf: [0u8; 512],
+            header_pos: 0,
+            header_len: 0,
+            remaining_data_bytes: 0,
+            total_decompressed: 0,
+            max_total_stream_bytes,
+            max_file_bytes,
+            header_count: 0,
+            max_headers,
+            consecutive_ext_headers: 0,
+            consecutive_zero_blocks: 0,
+        }
+    }
+
+    fn account_bytes(&mut self, n: u64) -> io::Result<()> {
+        self.total_decompressed = self.total_decompressed.saturating_add(n);
+        if self.total_decompressed > self.max_total_stream_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "decompressed tar stream exceeds maximum allowed size",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_next_header_block(&mut self) -> io::Result<usize> {
+        let mut filled = 0usize;
+        while filled < 512 {
+            let n = self.inner.read(&mut self.header_buf[filled..])?;
+            if n == 0 {
+                if filled == 0 {
+                    return Ok(0);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated 512-byte tar header block",
+                ));
+            }
+            filled += n;
+        }
+        self.account_bytes(512)?;
+
+        if self.header_buf.iter().all(|&b| b == 0) {
+            self.consecutive_zero_blocks += 1;
+            if self.consecutive_zero_blocks > MAX_CONSECUTIVE_ZERO_BLOCKS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "excessive trailing zero blocks in tar stream",
+                ));
+            }
+            self.header_pos = 0;
+            self.header_len = 512;
+            return Ok(512);
+        }
+
+        self.consecutive_zero_blocks = 0;
+        self.header_count += 1;
+        if self.header_count > self.max_headers {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tar header count exceeds archive entry limit",
+            ));
+        }
+
+        let mut hdr = tar::Header::new_old();
+        hdr.as_mut_bytes().copy_from_slice(&self.header_buf);
+        let etype = hdr.entry_type();
+        let size = hdr.size().map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid tar header size: {e}"),
+            )
+        })?;
+
+        let is_ext_header = matches!(
+            etype,
+            tar::EntryType::GNULongName
+                | tar::EntryType::GNULongLink
+                | tar::EntryType::XHeader
+                | tar::EntryType::XGlobalHeader
+        );
+
+        if is_ext_header {
+            self.consecutive_ext_headers += 1;
+            if self.consecutive_ext_headers > MAX_CONSECUTIVE_EXT_HEADERS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "too many consecutive tar extended metadata headers",
+                ));
+            }
+            if size > MAX_TAR_EXT_HEADER_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "tar extended metadata header ({etype:?}) size {size} exceeds {MAX_TAR_EXT_HEADER_BYTES} bytes"
+                    ),
+                ));
+            }
+        } else {
+            self.consecutive_ext_headers = 0;
+            if etype.is_file() {
+                if size > self.max_file_bytes {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "tar regular file size {size} exceeds limit {}",
+                            self.max_file_bytes
+                        ),
+                    ));
+                }
+            } else if size != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("non-regular tar entry ({etype:?}) declares non-zero size {size}"),
+                ));
+            }
+        }
+
+        let padded = size
+            .checked_add(511)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "tar entry size overflow"))?
+            & !511u64;
+        self.remaining_data_bytes = padded;
+        self.header_pos = 0;
+        self.header_len = 512;
+        Ok(512)
+    }
+}
+
+impl<R: Read> Read for GuardedTarReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.header_pos < self.header_len {
+            let avail = self.header_len - self.header_pos;
+            let take = avail.min(out.len());
+            out[..take].copy_from_slice(&self.header_buf[self.header_pos..self.header_pos + take]);
+            self.header_pos += take;
+            return Ok(take);
+        }
+        if self.remaining_data_bytes > 0 {
+            let to_read = (out.len() as u64).min(self.remaining_data_bytes) as usize;
+            let n = self.inner.read(&mut out[..to_read])?;
+            self.remaining_data_bytes -= n as u64;
+            self.account_bytes(n as u64)?;
+            return Ok(n);
+        }
+        if self.read_next_header_block()? == 0 {
+            return Ok(0);
+        }
+        let avail = self.header_len - self.header_pos;
+        let take = avail.min(out.len());
+        out[..take].copy_from_slice(&self.header_buf[self.header_pos..self.header_pos + take]);
+        self.header_pos += take;
+        Ok(take)
+    }
+}
+
 /// Inspect and fully verify a `.fur` v1 archive without extracting to any target root.
 /// If `stage_dest` is `Some(dir)`, regular files are also written safely into `stage_dest`
 /// while streaming and hashing every byte.
@@ -514,7 +733,8 @@ pub fn verify_and_optionally_stage(
     f.rewind()?;
     let decoder = zstd::stream::read::Decoder::new(f)
         .map_err(|e| FurError::CorruptArchive(format!("zstd decode init failed: {e}")))?;
-    let mut tar_archive = tar::Archive::new(decoder);
+    let guarded = GuardedTarReader::new(decoder, limits);
+    let mut tar_archive = tar::Archive::new(guarded);
 
     let mut info_bytes: Option<Vec<u8>> = None;
     let mut files_bytes: Option<Vec<u8>> = None;
@@ -553,6 +773,11 @@ pub fn verify_and_optionally_stage(
         })?;
 
         if raw_path == ENTRY_FURINFO {
+            if !etype.is_file() {
+                return Err(FurError::CorruptArchive(
+                    ".FURINFO.toml must be a regular file".to_string(),
+                ));
+            }
             if metadata_finalized || info_bytes.is_some() {
                 return Err(FurError::CorruptArchive(
                     "duplicate or out-of-order .FURINFO.toml".to_string(),
@@ -570,6 +795,11 @@ pub fn verify_and_optionally_stage(
         }
 
         if raw_path == ENTRY_FURFILES {
+            if !etype.is_file() {
+                return Err(FurError::CorruptArchive(
+                    ".FURFILES.sha256 must be a regular file".to_string(),
+                ));
+            }
             if metadata_finalized || files_bytes.is_some() {
                 return Err(FurError::CorruptArchive(
                     "duplicate or out-of-order .FURFILES.sha256".to_string(),
@@ -587,6 +817,11 @@ pub fn verify_and_optionally_stage(
         }
 
         if raw_path == ENTRY_FURSIGN {
+            if !etype.is_file() {
+                return Err(FurError::CorruptArchive(
+                    ".FURSIGN.ed25519 must be a regular file".to_string(),
+                ));
+            }
             if metadata_finalized || sig_bytes.is_some() {
                 return Err(FurError::CorruptArchive(
                     "duplicate or out-of-order .FURSIGN.ed25519".to_string(),
@@ -655,6 +890,11 @@ pub fn verify_and_optionally_stage(
 
         match etype {
             tar::EntryType::Directory => {
+                if entry_size != 0 {
+                    return Err(FurError::CorruptArchive(format!(
+                        "directory '{norm_rel}' has non-zero tar payload size {entry_size}"
+                    )));
+                }
                 if expected.entry_type != FileEntryType::Dir {
                     return Err(FurError::EntryParityMismatch(format!(
                         "entry '{norm_rel}' is dir in tar but {:?} in manifest",
@@ -669,6 +909,11 @@ pub fn verify_and_optionally_stage(
                 }
             }
             tar::EntryType::Symlink => {
+                if entry_size != 0 {
+                    return Err(FurError::CorruptArchive(format!(
+                        "symlink '{norm_rel}' has non-zero tar payload size {entry_size}"
+                    )));
+                }
                 if expected.entry_type != FileEntryType::Symlink {
                     return Err(FurError::EntryParityMismatch(format!(
                         "entry '{norm_rel}' is symlink in tar but {:?} in manifest",

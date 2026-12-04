@@ -16,7 +16,15 @@ case "$PHASE" in
     ;;
   configure)
     cd "$SRC"
-    ./configure --prefix=/usr --enable-cxx --disable-static --docdir=/usr/share/doc/gmp-6.3.0
+    # Build portable x86-64 baseline with runtime CPU dispatch (Issue #13)
+    cp -v configfsf.guess config.guess
+    cp -v configfsf.sub config.sub
+    ./configure \
+      --prefix=/usr \
+      --enable-cxx \
+      --enable-fat \
+      --disable-static \
+      --docdir=/usr/share/doc/gmp-6.3.0
     ;;
   build)
     cd "$SRC"
