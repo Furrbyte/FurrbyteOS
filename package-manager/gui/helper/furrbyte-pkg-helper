@@ -6,13 +6,18 @@ set -eu
 CMD="${1:-}"
 validate_ident() {
   case "$1" in
-    *[!a-zA-Z0-9._+-]*|"")
+    -*|*[!a-zA-Z0-9._+-]*|"")
       echo "ERROR: Invalid identifier: $1" >&2
       exit 2
       ;;
   esac
 }
 
+case "$CMD" in
+  repo-install|update|system-upgrade|remove)
+    /usr/bin/furpkg recover --root / --allow-live-root >/dev/null
+    ;;
+esac
 case "$CMD" in
   repo-sync)
     REPO="${2:-}"
@@ -34,12 +39,12 @@ case "$CMD" in
     PKG="${3:-}"
     validate_ident "$REPO"
     validate_ident "$PKG"
-    exec /usr/bin/furpkg repo-install --root / --allow-live-root --name "$REPO" --pubkey /etc/furpkg/dev-pkg.pub --upgrade "$PKG"
+    exec /usr/bin/furpkg repo-install --root / --allow-live-root --name "$REPO" --pubkey /etc/furpkg/dev-pkg.pub --upgrade -- "$PKG"
     ;;
   remove)
     PKG="${2:-}"
     validate_ident "$PKG"
-    exec /usr/bin/furpkg remove --root / --allow-live-root "$PKG"
+    exec /usr/bin/furpkg remove --root / --allow-live-root -- "$PKG"
     ;;
   verify-installed)
     PKG="${2:-}"

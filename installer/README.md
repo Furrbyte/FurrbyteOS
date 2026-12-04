@@ -4,7 +4,7 @@
 
 ## Architecture & Installation Modes
 
-The [Rust backend](src/) (`libfurinstall` / `furrbyte-installer`) enforces fail-closed device identity verification (canonical path, expected disk serial with `NOSERIAL-<dev>-<size>` fallback when sysfs has no serial, exact byte size, and mount guards) before any partitioning, formatting, LUKS2 encryption, Btrfs subvolume creation (`@`, `@home`, `@var-log`, `@snapshots`), or signed `.fur` package installation:
+The [Rust backend](src/) (`libfurinstall` / `furrbyte-installer`) enforces fail-closed device identity verification (canonical path, expected disk serial with the kernel disk sequence number when a hardware serial is unavailable, exact byte size, and mount guards) before any partitioning, formatting, LUKS2 encryption, Btrfs subvolume creation (`@`, `@home`, `@var-log`, `@snapshots`), or signed `.fur` package installation:
 
 | Mode (`--mode`) | Behavior & Partition Layout | Target Safety Guards |
 | --- | --- | --- |
@@ -28,3 +28,5 @@ The [Qt frontend](ui/) (`furrbyte-installer-ui 0.2.0-11`) provides a 4-step guid
 - [`verify_ventoy_iso_boot.py`](../tests/boot/verify_ventoy_iso_boot.py) (**5/5 PASS**): boots the kernel and `initramfs` over emulated USB xHCI storage containing the raw `.iso` inside a GPT partition (no CD-ROM attached), verifies `exfat` + `ntfs3` module loading, `/run/furrbyte-usb` + `/run/furrbyte-live` (`360` packages) persistence, and Live Plasma 6 Wayland autologin.
 - [`verify_m10_gui_polkit.py`](../tests/boot/verify_m10_gui_polkit.py) (**19/19 PASS**): Live ISO SDDM autologin directly into Plasma 6 Wayland, passwordless Live Software Center & GUI 4-step installer (`Ctrl+I` flow), detached encrypted boot enforcing SDDM password greeter & KDE Polkit admin password dialog (zero Live bypass files), laptop/PC drivers & daemons, Flatpak + Flathub + KDE Discover + XDG Desktop Portals, GSettings `minimize,maximize,close` + `/etc/bashrc` prompt, live `apt`-style `furpkg` over `https://repo.furrbyte.org`, and live/installed Firefox `161.0.1-2` Wayland launches.
 - [`verify_m8_m9_live_install.py`](../tests/boot/verify_m8_m9_live_install.py) (**16/16 PASS**): whole-disk CLI install, `list-disks` & Desktop shortcut, dual-console boxed LUKS2 wrong-passphrase rejection, Btrfs subvols, bare-metal laptop/PC drivers/`linux-firmware`/Mesa/Wi-Fi/BlueZ/`efibootmgr`/Firefox `161.0.1-2`, live `https://repo.furrbyte.org` HTTPS TUF sync, and reboot persistence.
+
+The CLI reads installation credentials from `--passwords-json-stdin` with the fields `luks_passphrase`, `user_password` and `root_password`. For a read-only plan, `--luks-passphrase-stdin` also accepts one line. The boot console uses the US layout. Choose 8–511 printable ASCII characters for the disk passphrase. New installations use Argon2id.

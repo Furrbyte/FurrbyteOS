@@ -4,10 +4,13 @@ archives and assembles a brand-new bootable Furrbyte rootfs + UEFI GPT image via
 
 from __future__ import annotations
 
+from package_versions import latest_archives
+
 import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -225,11 +228,11 @@ def main() -> int:
 
     # Inspect M2 override `.fur` archives so their paths are owned exclusively by the M2 packages
     m2_furs: dict[str, Path] = {}
+    available_m2 = latest_archives(sorted(m2_fur_dir.glob("*.fur")))
     for m2_pkg in sorted(M2_OVERRIDE_PACKAGES):
-        matches = sorted(m2_fur_dir.glob(f"{m2_pkg}-*.fur"))
-        if not matches:
+        if m2_pkg not in available_m2:
             raise FileNotFoundError(f"Missing M2 .fur for {m2_pkg} in {m2_fur_dir}")
-        fur_p = matches[0]
+        fur_p = available_m2[m2_pkg]
         m2_furs[m2_pkg] = fur_p
         insp = json.loads(run_furpkg(furpkg_cmd, ["inspect", str(fur_p), "--pubkey", str(dev_pub), "--json"]))
         for fe in insp["files"]:
@@ -487,7 +490,7 @@ def main() -> int:
             "bash", "-c",
             f"""
             set -euo pipefail
-            R='{new_rootfs}'
+            R={shlex.quote(str(new_rootfs))}
             chmod 1777 "$R/tmp" "$R/var/tmp"
             chmod 0750 "$R/root"
             [ -f "$R/etc/shadow" ] && chmod 0600 "$R/etc/shadow"

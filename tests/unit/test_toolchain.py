@@ -401,6 +401,8 @@ def test_build_toolchain_stops_on_failure_and_resumes_skipping_completed(
             _create_sentinels(step_id)
         return _Proc(0)
 
+    # The stage runner is mocked and these fixtures contain no upstream tarballs.
+    monkeypatch.setattr("furrbyte_build.toolchain.stage_verified_inputs", lambda *_: None)
     monkeypatch.setattr("furrbyte_build.toolchain.subprocess.run", fake_run)
 
     # First run: stops on gcc-pass1 configure failure, preserves config.log, does not build downstream.

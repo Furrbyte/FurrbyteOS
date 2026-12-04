@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -111,7 +113,7 @@ elf_binaries = []
     return ws, rootfs, lock_path, recipe_path
 
 
-def test_real_gzip_recipe_validates_and_sandbox_enforces_isolation(tmp_path: Path) -> None:
+def test_real_gzip_recipe_and_sandbox_command(tmp_path: Path) -> None:
     recipe = load_package_recipe(REAL_GZIP_RECIPE)
     assert recipe.name == "gzip"
     assert recipe.version == "1.14"
@@ -135,6 +137,27 @@ def test_real_gzip_recipe_validates_and_sandbox_enforces_isolation(tmp_path: Pat
     assert 'mount -o remount,ro "$SANDBOX_BASE"' in _M2_SANDBOX_SCRIPT
     assert 'mount -o remount,ro,bind "$SANDBOX_BASE/sources"' in _M2_SANDBOX_SCRIPT
     assert 'mount -o remount,ro,bind "$SANDBOX_BASE/recipe"' in _M2_SANDBOX_SCRIPT
+
+
+@pytest.mark.skipif(not os.environ.get("FURRBYTE_QA_ROOTFS"), reason="requires a native Linux build rootfs and podman")
+def test_native_m2_sandbox_mounts_and_network(tmp_path: Path) -> None:
+    for folder in ("inputs", "work", "stage", "recipe"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "recipe/check.sh").write_text(
+        "set -eu\n"
+        "for dir in / /recipe /sources /usr; do\n"
+        "  findmnt -n -o OPTIONS -T \"$dir\" | tr , '\\n' | grep -Fx ro\n"
+        "done\n"
+        "test \"$(ls /sys/class/net)\" = lo\n"
+        "echo verified > /staging/result\n"
+    )
+    cmd = build_m2_sandbox_command(
+        rootfs=Path(os.environ["FURRBYTE_QA_ROOTFS"]), inputs_dir=tmp_path / "inputs",
+        build_dir=tmp_path / "work", staging_dir=tmp_path / "stage", recipe_dir=tmp_path / "recipe",
+        script_name="check.sh", phase="build", jobs=1, source_date_epoch=0,
+    )
+    subprocess.run(cmd, check=True, timeout=60)
+    assert (tmp_path / "stage/result").read_text().strip() == "verified"
 
 
 def test_corrupted_source_fails_closed_before_build(tmp_path: Path) -> None:
@@ -178,7 +201,7 @@ def test_failing_recipe_saves_diagnostics_and_blocks_publication(
         del cmd
         return SimpleNamespace(returncode=2, stdout="compiling...\n", stderr="fatal error: broken recipe\n")
 
-    monkeypatch.setattr("furrbyte_build.m2_builder.subprocess.run", fake_fail)
+    monkeypatch.setattr("furrbyte_build.m2_builder._run_recipe", fake_fail)
     report = build_package(
         recipe_path,
         ws,
@@ -205,7 +228,7 @@ def test_incomplete_staging_blocks_publication_and_cache(
         del cmd
         return SimpleNamespace(returncode=0, stdout="phase ok\n", stderr="")
 
-    monkeypatch.setattr("furrbyte_build.m2_builder.subprocess.run", fake_ok_empty)
+    monkeypatch.setattr("furrbyte_build.m2_builder._run_recipe", fake_ok_empty)
     report = build_package(
         recipe_path,
         ws,

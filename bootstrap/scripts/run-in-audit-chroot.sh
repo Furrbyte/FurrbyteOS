@@ -9,8 +9,8 @@ if [ "$#" -lt 3 ]; then
   exit 2
 fi
 
-WORKSPACE="$(cd -- "$1" && pwd)"
-WORK_ROOTFS="$(cd -- "$2" && pwd)"
+WORKSPACE="$(cd -- "$1" && pwd -P)"
+WORK_ROOTFS="$(cd -- "$2" && pwd -P)"
 shift 2
 
 if [ "$WORK_ROOTFS" = "${WORKSPACE}/rootfs" ]; then
@@ -18,8 +18,8 @@ if [ "$WORK_ROOTFS" = "${WORKSPACE}/rootfs" ]; then
   exit 2
 fi
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 JOBS="${JOBS:-$(nproc)}"
 OFFLINE_NET="${AUDIT_OFFLINE_NET:-0}"
 AUDIT_BUILD="${WORKSPACE}/build/m1-audit"
@@ -70,7 +70,7 @@ mount --bind "$RUST_SOURCES_HOST" "$LFS/rust-sources"
 mount -o remount,ro,bind "$LFS/rust-sources"
 mount --bind "$BUILD_HOST" "$LFS/build"
 mount --bind "$RECIPES_HOST" "$LFS/recipes"
-mount -o remount,ro,bind "$LFS/recipes" 2>/dev/null || true
+mount -o remount,ro,bind "$LFS/recipes"
 
 exec chroot "$LFS" /usr/bin/env -i \
   HOME=/root \

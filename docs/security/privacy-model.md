@@ -1,7 +1,7 @@
 # Privacy Model Specification
 
 > [!NOTE]
-> **Status:** Design specification for **Milestone M6 — Networking & Privacy Profiles**. None of these profiles are implemented in M1.0.
+> **Status:** The three profiles ship as nftables rulesets. Resolver integration below applies to the updated profile manager.
 
 ---
 
@@ -11,7 +11,7 @@ Privacy profiles constrain identifiable system behavior, network exposure, and c
 
 ---
 
-## Planned Profiles
+## Firewall profiles
 
 ### 1. `Everyday` (Default Desktop & Development)
 - **Intended Use:** General workstation tasks, software development, media, standard web browsing.
@@ -20,10 +20,10 @@ Privacy profiles constrain identifiable system behavior, network exposure, and c
 
 ### 2. `Privacy` (Minimized Metadata & Network Control)
 - **Intended Use:** Reduced network/fingerprint exposure during regular connectivity.
-- **Controls:** Enforced encrypted/authenticated DNS (DoT/DoH/local validating resolver, no plaintext DNS leaks via firewall rules), MAC-address randomization per network/session, strict egress/application firewall rules, disabled unnecessary background discovery/mDNS/telemetry daemons.
+- **Controls:** The system resolver uses authenticated DNS-over-TLS to Quad9. The firewall blocks off-host DNS on port 53 and selected local discovery ports. Switching back restores the previous resolver configuration. Hardware-address settings are controlled by NetworkManager.
 - **Boundaries:** Protects local link metadata and DNS confidentiality; does not mask destination IP addresses from ISP/upstream routers without external routing (VPN/Tor).
 
 ### 3. `Isolated` (Compartmentalized Workloads)
 - **Intended Use:** High-risk document inspection, untrusted software execution, compartmentalized identities.
-- **Controls:** Dedicated ephemeral or isolated user/container/VM compartments, strict filesystem/device/clipboard/camera/microphone denial by default, restricted or null network namespaces per compartment.
+- **Controls:** The host firewall permits only loopback traffic. Application, device and filesystem isolation require separate sandbox configuration.
 - **Boundaries:** Constrained by host kernel isolation boundaries and hardware side-channel limits.

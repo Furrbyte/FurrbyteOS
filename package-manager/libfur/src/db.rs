@@ -329,7 +329,7 @@ pub fn commit_install_or_upgrade(
     files: &[FileEntry],
     old_version: Option<&str>,
 ) -> FurResult<()> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = conn.savepoint()?;
     tx.execute("DELETE FROM files WHERE package_name = ?1", [&info.name])?;
     tx.execute("DELETE FROM packages WHERE name = ?1", [&info.name])?;
 
@@ -414,7 +414,7 @@ pub fn commit_remove(
     pkg_name: &str,
     old_version: &str,
 ) -> FurResult<()> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = conn.savepoint()?;
     tx.execute("DELETE FROM files WHERE package_name = ?1", [pkg_name])?;
     tx.execute("DELETE FROM packages WHERE name = ?1", [pkg_name])?;
     let now = Utc::now().to_rfc3339();

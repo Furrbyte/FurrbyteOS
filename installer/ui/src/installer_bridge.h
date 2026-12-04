@@ -23,6 +23,7 @@ class InstallerBridge : public QObject {
     Q_PROPERTY(QString prefillDevice READ prefillDevice CONSTANT)
     Q_PROPERTY(QString prefillSerial READ prefillSerial CONSTANT)
     Q_PROPERTY(QString prefillSizeBytes READ prefillSizeBytes CONSTANT)
+    Q_PROPERTY(QString prefillUserPassword READ prefillUserPassword CONSTANT)
     Q_PROPERTY(QString prefillPassphrase READ prefillPassphrase CONSTANT)
 
 public:
@@ -44,13 +45,15 @@ public:
     QString prefillDevice() const { return m_prefillDevice; }
     QString prefillSerial() const { return m_prefillSerial; }
     QString prefillSizeBytes() const { return m_prefillSizeBytes; }
+    QString prefillUserPassword() const { return m_prefillUserPassword; }
     QString prefillPassphrase() const { return m_prefillPassphrase; }
 
-    void setPrefill(const QString &device, const QString &serial, const QString &sizeBytes, const QString &passphrase) {
+    void setPrefill(const QString &device, const QString &serial, const QString &sizeBytes, const QString &passphrase, const QString &userPassword) {
         m_prefillDevice = device;
         m_prefillSerial = serial;
         m_prefillSizeBytes = sizeBytes;
         m_prefillPassphrase = passphrase;
+        m_prefillUserPassword = userPassword;
     }
 
     Q_INVOKABLE void refreshDisks();
@@ -96,4 +99,5 @@ private:
     QString m_prefillSerial;
     QString m_prefillSizeBytes;
     QString m_prefillPassphrase;
+    QString m_prefillUserPassword;
 };

@@ -227,6 +227,8 @@ def validate_workspace(
     )
     if same_style_as_host:
         ws_resolved = workspace.resolve()
+        if str(ws_resolved) != str(workspace):
+            _check_forbidden_system_paths(str(ws_resolved), effective_os, errors)
         repo_resolved = repo_root.resolve()
         home_resolved = Path.home().resolve()
 

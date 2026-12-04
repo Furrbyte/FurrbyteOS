@@ -65,10 +65,7 @@ enum Commands {
 }
 
 fn resolve_now(arg: Option<&str>) -> Result<DateTime<Utc>, String> {
-    let raw = arg
-        .map(|s| s.to_string())
-        .or_else(|| std::env::var("FURPKG_TEST_NOW_UTC").ok());
-    match raw {
+    match arg {
         Some(s) => DateTime::parse_from_rfc3339(s.trim())
             .map(|dt| dt.with_timezone(&Utc))
             .map_err(|e| format!("invalid --now-utc '{s}': {e}")),

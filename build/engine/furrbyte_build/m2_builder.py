@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 import stat
+from subprocess import run as _run_recipe
 import subprocess
 import time
 import tomllib
@@ -22,7 +23,7 @@ from furrbyte_build.models import CheckStatus, SourceEntry, StepPhaseResult
 from furrbyte_build.system_builder import _host_unshare_rm_tree
 from furrbyte_build.toolchain import _find_repo_root, _sha256_file, analyze_loader_list_output, analyze_readelf_output
 from furrbyte_build.verify import compute_sha256, fetch_sources, verify_sources
-from furrbyte_build.workspace import validate_workspace
+from furrbyte_build.workspace import safe_resolve_under, validate_workspace
 
 DEFAULT_M2_JOBS = 20
 _VALID_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
@@ -86,7 +87,7 @@ ln -sf pts/ptmx "$SANDBOX_BASE/dev/ptmx"
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$SANDBOX_BASE/dev/shm"
 mount -t tmpfs -o mode=1777 tmpfs "$SANDBOX_BASE/tmp"
 mount -t proc proc "$SANDBOX_BASE/proc"
-mount --rbind /sys "$SANDBOX_BASE/sys"
+mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "$SANDBOX_BASE/sys"
 mount -t tmpfs -o mode=0755 tmpfs "$SANDBOX_BASE/run"
 
 # Read-only verified inputs & recipe; ONLY /build and /staging are writable persistent workspace mounts
@@ -408,7 +409,13 @@ def collect_target_toolchain_fingerprint(rootfs: Path, build_deps: list[str]) ->
             if proc.returncode == 0 and proc.stdout.strip():
                 tool_versions[tool_name] = proc.stdout.splitlines()[0].strip()
 
-    fp_payload = {"key_bins": key_bins, "tool_versions": tool_versions, "deps": deps_info}
+    inputs = hashlib.sha256()
+    for prefix in ("usr/include", "usr/lib"):
+        for path in sorted((rootfs / prefix).rglob("*")):
+            if path.is_symlink() or path.is_file():
+                value = os.readlink(path) if path.is_symlink() else _sha256_file(path)
+                inputs.update(path.relative_to(rootfs).as_posix().encode() + b"\0" + value.encode() + b"\0")
+    fp_payload = {"target_inputs": inputs.hexdigest(), "key_bins": key_bins, "tool_versions": tool_versions, "deps": deps_info}
     digest = hashlib.sha256(json.dumps(fp_payload, sort_keys=True).encode("utf-8")).hexdigest()
     return {"digest": digest, "key_binaries": key_bins, "tool_versions": tool_versions, "build_deps": deps_info}, errors
 
@@ -493,8 +500,8 @@ def verify_staging_tree(staging_dir: Path, recipe: PackageRecipe, rootfs: Path) 
         return False, [f"Staging directory does not exist: {staging_dir}"], details
 
     file_count = 0
-    for dirpath, _, filenames in os.walk(staging_dir, followlinks=False):
-        for fname in filenames:
+    for dirpath, dirs, filenames in os.walk(staging_dir, followlinks=False):
+        for fname in [*filenames, *(d for d in dirs if (Path(dirpath) / d).is_symlink())]:
             full = Path(dirpath) / fname
             file_count += 1
             if full.is_symlink():
@@ -503,7 +510,7 @@ def verify_staging_tree(staging_dir: Path, recipe: PackageRecipe, rootfs: Path) 
                 if target.startswith("/"):
                     continue
                 resolved_target = os.path.normpath(os.path.join(os.path.dirname(full.relative_to(staging_dir)), target))
-                if resolved_target.startswith(".."):
+                if resolved_target == ".." or resolved_target.startswith(".." + os.sep):
                     errors.append(f"Staging symlink escapes staging root: {full.relative_to(staging_dir)} -> {target}")
 
     if file_count == 0:
@@ -681,6 +688,13 @@ def _validate_external_output_dir(output_dir: Path, repo_root: Path) -> str | No
     return None
 
 
+def _build_path(base: Path, relative: str) -> Path:
+    path = safe_resolve_under(base, relative)
+    if path != base / relative:
+        raise ValueError(f"Build path must not traverse symlinks: {relative}")
+    return path
+
+
 def build_package(
     recipe_path: Path,
     workspace: Path,
@@ -700,7 +714,9 @@ def build_package(
     ws_check = validate_workspace(ws, effective_repo)
     pkg_id = recipe_path.stem
     run_id = build_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    logs_dir = ws / "logs" / "m2" / run_id
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", run_id) or run_id in {".", ".."}:
+        raise ValueError("build_id must be a single safe path component")
+    logs_dir = safe_resolve_under(ws, f"logs/m2/{run_id}")
     errors: list[str] = []
 
     if not ws_check.valid:
@@ -747,7 +763,7 @@ def build_package(
 
     pkg_id = f"{recipe.name}-{recipe.version}-{recipe.release}.{recipe.arch}"
     effective_rootfs = (rootfs or (ws / "work" / "rootfs-m2-base")).resolve()
-    base_out = (output_dir or (ws / "artifacts" / "m2" / "packages")).resolve()
+    base_out = output_dir.resolve() if output_dir else _build_path(ws, "artifacts/m2/packages")
     out_err = _validate_external_output_dir(base_out, effective_repo)
     if out_err:
         return M2BuildReport(
@@ -787,12 +803,12 @@ def build_package(
             errors=[f"Target rootfs directory missing: {effective_rootfs}"],
         )
 
-    logs_dir = ws / "logs" / "m2" / pkg_id / run_id
+    logs_dir = _build_path(ws, f"logs/m2/{pkg_id}/{run_id}")
     logs_dir.mkdir(parents=True, exist_ok=True)
-    pub_dir = base_out / pkg_id / run_id
+    pub_dir = _build_path(base_out, f"{pkg_id}/{run_id}")
 
     # Step 1: Fail-closed source & patch verification (subset lock matching declared inputs)
-    tmp_run_dir = ws / "build" / "m2" / pkg_id / run_id
+    tmp_run_dir = _build_path(ws, f"build/m2/{pkg_id}/{run_id}")
     tmp_run_dir.mkdir(parents=True, exist_ok=True)
     subset_lock = tmp_run_dir / "inputs.lock"
     try:
@@ -878,7 +894,7 @@ def build_package(
         )
 
     cache_key = compute_m2_cache_key(recipe, verified_inputs, tc_fp, jobs)
-    cache_dir = ws / "cache" / "m2" / pkg_id / cache_key
+    cache_dir = _build_path(ws, f"cache/m2/{pkg_id}/{cache_key}")
     cache_staging = cache_dir / "staging"
     cache_manifest_path = cache_dir / "file-manifest.json"
     cache_ok_stamp = cache_dir / "CACHE_COMPLETE"
@@ -898,7 +914,10 @@ def build_package(
         inputs_work.mkdir(parents=True, exist_ok=True)
         # Expose ONLY verified files declared in the recipe to the sandbox via ro bind mount
         for e in input_entries:
-            shutil.copy2(ws / "sources" / e.filename, inputs_work / e.filename)
+            copied = inputs_work / e.filename
+            shutil.copy2(ws / "sources" / e.filename, copied)
+            if compute_sha256(copied) != e.sha256:
+                raise ValueError(f"source changed while staging: {e.filename}")
 
         for phase in recipe.phases:
             if phase == "check" and not recipe.check_required:
@@ -916,7 +935,7 @@ def build_package(
                 source_date_epoch=recipe.source_date_epoch,
             )
             t0 = time.monotonic()
-            proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False)
+            proc = _run_recipe(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False)
             dt = round(time.monotonic() - t0, 3)
             plog = logs_dir / f"{phase}.log"
             plog.write_text(
@@ -962,7 +981,7 @@ def build_package(
     manifest_payload = generate_staging_manifest(staging_work, recipe)
 
     # Atomic staging publication (temp dir -> rename) into output dir
-    pub_tmp = pub_dir.parent / f".{run_id}.tmp"
+    pub_tmp = _build_path(base_out, f"{pkg_id}/.{run_id}.tmp")
     _copy_staging_tree(staging_work, pub_tmp / "staging")
     manifest_file_tmp = pub_tmp / "file-manifest.json"
     manifest_file_tmp.write_text(json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -1020,7 +1039,7 @@ def build_package(
     pub_tmp.rename(pub_dir)
 
     if not cache_hit and not cache_ok_stamp.is_file():
-        cache_tmp = cache_dir.parent / f".{cache_key}.tmp"
+        cache_tmp = _build_path(ws, f"cache/m2/{pkg_id}/.{cache_key}.tmp")
         _copy_staging_tree(pub_staging, cache_tmp / "staging")
         (cache_tmp / "file-manifest.json").write_text(json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8", newline="\n")
         (cache_tmp / "build-report.json").write_text(json.dumps(report_obj.to_dict(), indent=2) + "\n", encoding="utf-8", newline="\n")

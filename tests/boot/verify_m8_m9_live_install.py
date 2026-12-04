@@ -176,9 +176,12 @@ def main() -> int:
             )
 
             # Negative guardrail test: wrong serial MUST fail closed
+            secrets = json.dumps(dict(luks_passphrase=luks_pass, user_password="furrbyte", root_password="furrbyte-root"))
+            rc, _ = sess.run_cmd(f"umask 077; printf '%s' '{secrets}' > /tmp/qa-install-secrets")
+            assert rc == 0
             rc_neg, _ = sess.run_cmd(
                 f"furrbyte-installer plan --target-device /dev/vda --expect-serial WRONG-SERIAL "
-                f"--expect-size-bytes {disk_bytes} --luks-passphrase '{luks_pass}' "
+                f"--expect-size-bytes {disk_bytes} --passwords-json-stdin < /tmp/qa-install-secrets "
                 f"--packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub"
             )
             record("m8-safety-rejects-wrong-serial", rc_neg != 0, f"Wrong serial rejected fail-closed (rc={rc_neg})")
@@ -186,7 +189,7 @@ def main() -> int:
             # Dry-run test: zero disk writes
             rc_dry, out_dry = sess.run_cmd(
                 f"furrbyte-installer install --dry-run --target-device /dev/vda --expect-serial {target_serial} "
-                f"--expect-size-bytes {disk_bytes} --luks-passphrase '{luks_pass}' "
+                f"--expect-size-bytes {disk_bytes} --passwords-json-stdin < /tmp/qa-install-secrets "
                 f"--packages-dir /run/furrbyte-live/packages --pubkey /etc/furpkg/dev-pkg.pub "
                 f"--initramfs /run/furrbyte-live/live/initramfs.img"
             )
@@ -196,7 +199,7 @@ def main() -> int:
             rc_ins, out_ins = sess.run_cmd(
                 f"furrbyte-installer install --confirm-destructive-format --target-device /dev/vda --expect-serial {target_serial} "
                 f"--expect-size-bytes {disk_bytes} --hostname furrbyte-installed --username furuser "
-                f"--luks-passphrase '{luks_pass}' --packages-dir /run/furrbyte-live/packages "
+                f"--passwords-json-stdin < /tmp/qa-install-secrets --packages-dir /run/furrbyte-live/packages "
                 f"--pubkey /etc/furpkg/dev-pkg.pub --initramfs /run/furrbyte-live/live/initramfs.img "
                 f"--report-out /tmp/install-report.json",
                 timeout=600.0,

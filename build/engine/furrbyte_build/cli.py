@@ -73,6 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_man = subparsers.add_parser("manifest-check", help="Validate sources.lock and m1-build-plan.toml DAG.")
     p_man.add_argument("--sources", type=Path, default=default_sources, help="Path to sources.lock.")
     p_man.add_argument("--plan", type=Path, default=default_plan, help="Path to m1-build-plan.toml.")
+    p_man.add_argument("--sources-only", action="store_true", help="Validate a standalone source lock.")
     p_man.add_argument("--print-order", action="store_true", help="Print deterministic topological build order.")
     p_man.add_argument(
         "--require-all-pinned",
@@ -86,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver = subparsers.add_parser("verify-sources", help="Fail-closed SHA-256 and GPG verification.")
     p_ver.add_argument("--sources", type=Path, default=default_sources, help="Path to sources.lock.")
     p_ver.add_argument("--sources-dir", type=Path, required=True, help="Directory holding downloaded archives.")
-    p_ver.add_argument("--verify-signatures", action="store_true", help="Verify GPG signatures too.")
+    p_ver.add_argument("--verify-signatures", action="store_true", default=True, help="Verify configured GPG signatures (default).")
     p_ver.add_argument("--keyring-dir", type=Path, default=default_keyring, help="Public key directory (*.asc).")
     p_ver.add_argument("--gpg-binary", type=str, default=None, help="Explicit path to gpg executable.")
     p_ver.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
@@ -264,7 +265,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report.passed else 2
 
     if args.command == "manifest-check":
-        report = validate_manifests(args.sources, args.plan)
+        report = validate_manifests(args.sources, None if args.sources_only else args.plan)
         pinned_ok = (not args.require_all_pinned) or (report.pending_pin_sources == 0)
         ok = report.valid and pinned_ok
         payload = report.to_dict()

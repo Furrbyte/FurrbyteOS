@@ -264,16 +264,26 @@ pub fn probe_block_device(dev_path: &str, sys_block_root: &Path, proc_mounts_pat
         sys_dev.join("device/vpd_pg80"),
         sys_dev.join("device/wwid"),
     ])
-    .unwrap_or_else(|| format!("NOSERIAL-{kernel_name}-{size_bytes}"));
+    .unwrap_or_else(|| match read_sysfs_u64(&sys_dev.join("diskseq")) {
+        Some(seq) => format!("DISKSEQ-{seq}-{kernel_name}-{size_bytes}"),
+        None => format!("UNIDENTIFIED-{kernel_name}-{size_bytes}"),
+    });
 
-    let mounts_raw = fs::read_to_string(proc_mounts_path).unwrap_or_default();
-    let mut mountpoints = Vec::new();
-    for line in mounts_raw.lines() {
-        let mut parts = line.split_whitespace();
-        let Some(src) = parts.next() else { continue };
-        let Some(mp) = parts.next() else { continue };
-        if src == dev_path || src.starts_with(&format!("{dev_path}p")) || (src.starts_with(dev_path) && src.len() > dev_path.len()) {
-            mountpoints.push(format!("{src} -> {mp}"));
+    let mut mountpoints = partition_use(dev_path, &sys_dev, proc_mounts_path)?;
+    for child in fs::read_dir(&sys_dev)? {
+        let child = child?;
+        if child.path().join("partition").is_file() {
+            let path = format!("/dev/{}", child.file_name().to_string_lossy());
+            mountpoints.extend(partition_use(&path, &child.path(), proc_mounts_path)?);
+        }
+    }
+    // Include partition mounts reported while udev has not populated sysfs yet.
+    for line in fs::read_to_string(proc_mounts_path)?.lines() {
+        let mut fields = line.split_whitespace();
+        if let (Some(src), Some(mp)) = (fields.next(), fields.next()) {
+            if split_partition_path(src).is_ok_and(|(disk, _)| disk == dev_path) {
+                mountpoints.push(format!("{src} -> {mp}"));
+            }
         }
     }
 
@@ -402,6 +412,11 @@ pub fn split_partition_path(part_path: &str) -> Result<(String, u32)> {
     Ok((format!("/dev/{base}"), part_num))
 }
 
+fn is_windows_data(part_type: &str, fstype: &str) -> bool {
+    part_type.eq_ignore_ascii_case("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7")
+        || ["ntfs", "ntfs3", "bitlocker"].iter().any(|fs| fstype.eq_ignore_ascii_case(fs))
+}
+
 pub fn is_protected_partition_type(part_type: &str) -> (bool, bool) {
     let is_esp = part_type.eq_ignore_ascii_case(GPT_ESP_GUID);
     let is_protected = is_esp
@@ -455,8 +470,8 @@ pub fn find_largest_free_gap(
     best
 }
 
-fn partition_mountpoints(part_path: &str, proc_mounts_path: &Path) -> Vec<String> {
-    let mounts_raw = fs::read_to_string(proc_mounts_path).unwrap_or_default();
+fn partition_use(part_path: &str, sys_dev: &Path, proc_mounts_path: &Path) -> Result<Vec<String>> {
+    let mounts_raw = fs::read_to_string(proc_mounts_path)?;
     let mut out = Vec::new();
     for line in mounts_raw.lines() {
         let mut parts = line.split_whitespace();
@@ -466,7 +481,21 @@ fn partition_mountpoints(part_path: &str, proc_mounts_path: &Path) -> Vec<String
             out.push(format!("{src} -> {mp}"));
         }
     }
-    out
+    let holders = sys_dev.join("holders");
+    if holders.try_exists()? {
+        for entry in fs::read_dir(holders)? {
+            out.push(format!("{} held by {}", part_path, entry?.file_name().to_string_lossy()));
+        }
+    }
+    let swaps = proc_mounts_path.with_file_name("swaps");
+    if swaps.try_exists()? {
+        for src in fs::read_to_string(swaps)?.lines().skip(1).filter_map(|line| line.split_whitespace().next()) {
+            if src == part_path || fs::canonicalize(src).ok().as_deref() == Some(Path::new(part_path)) {
+                out.push(format!("{part_path} is active swap"));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn read_udev_kv(dev_node: &str) -> (String, String, String, String, String) {
@@ -656,14 +685,14 @@ pub fn parse_lsblk_inspection(
         }
 
         let number = split_partition_path(&p_path).map(|(_, n)| n).unwrap_or((idx + 1) as u32);
-        let (is_esp, is_protected_os) = is_protected_partition_type(&part_type);
-        let mounted = !partition_mountpoints(&p_path, proc_mounts_path).is_empty();
+        let (is_esp, protected_type) = is_protected_partition_type(&part_type);
+        let is_protected_os = protected_type || is_windows_data(&part_type, &fstype);
+        let mounted = !partition_use(&p_path, &sys_block_root.join(&info.kernel_name).join(Path::new(&p_path).file_name().unwrap_or_default()), proc_mounts_path)?.is_empty();
 
         if detected_esp.is_none() && is_esp && fstype.eq_ignore_ascii_case("vfat") {
             detected_esp = Some(p_path.clone());
         }
-        if fstype.eq_ignore_ascii_case("ntfs")
-            || fstype.eq_ignore_ascii_case("BitLocker")
+        if is_windows_data(&part_type, &fstype)
             || part_type.eq_ignore_ascii_case(GPT_MSR_GUID)
             || part_type.eq_ignore_ascii_case(GPT_WINRE_GUID)
         {
@@ -773,14 +802,14 @@ pub fn inspect_disk(
             let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let number = split_partition_path(&p_path).map(|(_, n)| n).unwrap_or((idx + 1) as u32);
             let (fstype, fs_label, uuid) = read_blkid_kv(&p_path);
-            let (is_esp, is_protected_os) = is_protected_partition_type(&part_type);
-            let mounted = !partition_mountpoints(&p_path, proc_mounts_path).is_empty();
+            let (is_esp, protected_type) = is_protected_partition_type(&part_type);
+            let is_protected_os = protected_type || is_windows_data(&part_type, &fstype);
+            let mounted = !partition_use(&p_path, &sys_block_root.join(&info.kernel_name).join(Path::new(&p_path).file_name().unwrap_or_default()), proc_mounts_path)?.is_empty();
 
             if detected_esp.is_none() && is_esp && fstype.eq_ignore_ascii_case("vfat") {
                 detected_esp = Some(p_path.clone());
             }
-            if fstype.eq_ignore_ascii_case("ntfs")
-                || fstype.eq_ignore_ascii_case("BitLocker")
+            if is_windows_data(&part_type, &fstype)
                 || part_type.eq_ignore_ascii_case(GPT_MSR_GUID)
                 || part_type.eq_ignore_ascii_case(GPT_WINRE_GUID)
             {
@@ -897,7 +926,7 @@ pub fn validate_dualboot_layout(
                     root_p.path
                 )));
             }
-            if root_p.is_protected_os {
+            if root_p.is_protected_os || is_windows_data(&root_p.part_type, &root_p.fstype) {
                 return Err(InstallerError::SafetyViolation(format!(
                     "refusing protected OS/EFI/Recovery partition {} (type={})",
                     root_p.path, root_p.part_type
@@ -917,15 +946,15 @@ pub fn validate_dualboot_layout(
 
 /// Fail-closed verification that the probed block device matches the explicitly requested identity.
 pub fn verify_target_safety(info: &BlockDeviceInfo, req: &InstallRequest) -> Result<()> {
-    if req.mode == InstallMode::WipeDisk && info.mounted {
+    if req.mode != InstallMode::UsePartition && info.mounted {
         return Err(InstallerError::SafetyViolation(format!(
             "refusing mounted target device {} (mounts: {:?})",
             info.path, info.mountpoints
         )));
     }
-    if req.expect_serial.trim().is_empty() {
+    if req.expect_serial.trim().is_empty() || info.serial.starts_with("UNIDENTIFIED-") {
         return Err(InstallerError::SafetyViolation(
-            "expect_serial must be non-empty to prevent accidental host disk formatting".into(),
+            "target requires a disk serial, WWID, or kernel disk sequence number".into(),
         ));
     }
     if info.serial != req.expect_serial.trim() {
@@ -949,15 +978,18 @@ pub fn verify_target_safety(info: &BlockDeviceInfo, req: &InstallRequest) -> Res
             )));
         }
     }
-    if req.luks_passphrase.len() < 8 {
+    if !(8..=511).contains(&req.luks_passphrase.len()) || !req.luks_passphrase.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
         return Err(InstallerError::Validation(
-            "LUKS2 passphrase must be at least 8 characters".into(),
+            "LUKS2 passphrase must contain 8 to 511 printable ASCII characters (US keyboard at boot)".into(),
         ));
     }
     if req.hostname.is_empty() || !req.hostname.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err(InstallerError::Validation(format!("invalid hostname: {:?}", req.hostname)));
     }
-    if req.username.is_empty() || !req.username.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-') {
+    let first = req.username.as_bytes().first().copied().unwrap_or(0);
+    let reserved = req.username != "furuser" && fs::read_to_string("/etc/passwd")?
+        .lines().any(|line| line.split(':').next() == Some(req.username.as_str()));
+    if reserved || req.username == "root" || req.username.len() > 32 || !(first.is_ascii_lowercase() || first == b'_') || !req.username.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-') {
         return Err(InstallerError::Validation(format!("invalid username: {:?}", req.username)));
     }
     if req.timezone.is_empty()
@@ -1350,6 +1382,9 @@ pub fn execute_install(
         });
     }
 
+    if req.user_password.is_empty() || req.root_password.is_empty() {
+        return Err(InstallerError::Validation("installation requires explicit user and root passwords".into()));
+    }
     if !req.confirm_destructive_format {
         return Err(InstallerError::SafetyViolation(
             "destructive installation requires explicit --confirm-destructive-format".into(),
@@ -1479,9 +1514,7 @@ pub fn execute_install(
             "--type",
             "luks2",
             "--pbkdf",
-            "pbkdf2",
-            "--pbkdf-force-iterations",
-            "10000",
+            "argon2id",
             "--batch-mode",
             &luks_part,
             "-",
@@ -1491,7 +1524,7 @@ pub fn execute_install(
     let luks_uuid = run_cmd("cryptsetup", &["luksUUID", &luks_part], None)?;
     run_cmd(
         "cryptsetup",
-        &["open", &luks_part, "furrbyte_root", "-"],
+        &["open", "--key-file", "-", &luks_part, "furrbyte_root"],
         Some(req.luks_passphrase.as_bytes()),
     )?;
     steps.push(format!("formatted_and_opened_luks2:{luks_uuid}"));
@@ -1620,7 +1653,11 @@ pub fn execute_install(
                 let _ = fs::remove_dir_all(&live_home);
             }
         }
-        if run_cmd("chroot", &[root_str, "/usr/bin/getent", "passwd", &req.username], None).is_err() {
+        let account_exists = run_cmd("chroot", &[root_str, "/usr/bin/getent", "passwd", &req.username], None).is_ok();
+        if account_exists && req.username != "furuser" {
+            return Err(InstallerError::SafetyViolation(format!("account {} is already present in the target system", req.username)));
+        }
+        if !account_exists {
             run_cmd(
                 "chroot",
                 &[root_str, "/usr/sbin/useradd", "-m", "-s", "/bin/bash", &req.username],
@@ -1685,6 +1722,8 @@ pub fn execute_install(
             None
         };
 
+        let loader_cfg = format!("search --no-floppy --fs-uuid --set=root {esp_uuid}\nconfigfile /EFI/furrbyte/grub.cfg\n");
+        fs::write(target_mnt.join("boot/grub/furrbyte-loader.cfg"), loader_cfg)?;
         let grub_modules = "part_gpt ext2 btrfs fat iso9660 search search_label search_fs_uuid linux normal chain serial terminal terminfo configfile echo all_video efi_gop";
         match req.mode {
             InstallMode::WipeDisk => {
@@ -1694,8 +1733,9 @@ pub fn execute_install(
                 fs::create_dir_all(&esp_grub)?;
                 fs::copy(&vmlinuz_src, esp_boot.join(format!("vmlinuz-{kernel_rel}")))?;
                 fs::copy(initramfs, esp_boot.join(format!("initramfs-{kernel_rel}.img")))?;
-                let grub_cfg = render_grub_cfg_for_mode(&luks_uuid, &kernel_rel, true, None, "/boot", win_esp_uuid);
+                let grub_cfg = render_grub_cfg_for_mode(&luks_uuid, &kernel_rel, true, Some(&esp_uuid), "/boot", win_esp_uuid);
                 fs::write(esp_grub.join("grub.cfg"), &grub_cfg)?;
+                fs::write(esp_efi_fb.join("grub.cfg"), &grub_cfg)?;
                 fs::write(target_mnt.join("boot/grub/grub.cfg"), &grub_cfg)?;
 
                 run_cmd(
@@ -1708,7 +1748,7 @@ pub fn execute_install(
                         "-o",
                         "/boot/efi/EFI/BOOT/BOOTX64.EFI",
                         &format!("--modules={grub_modules}"),
-                        "boot/grub/grub.cfg=/boot/grub/grub.cfg",
+                        "boot/grub/grub.cfg=/boot/grub/furrbyte-loader.cfg",
                     ],
                     None,
                 )?;
@@ -1733,7 +1773,7 @@ pub fn execute_install(
                         "-o",
                         "/boot/efi/EFI/furrbyte/grubx64.efi",
                         &format!("--modules={grub_modules}"),
-                        "boot/grub/grub.cfg=/boot/grub/grub.cfg",
+                        "boot/grub/grub.cfg=/boot/grub/furrbyte-loader.cfg",
                     ],
                     None,
                 )?;
@@ -1759,7 +1799,7 @@ pub fn execute_install(
                         "-o",
                         "/boot/efi/EFI/furrbyte/grubx64.efi",
                         &format!("--modules={grub_modules}"),
-                        "boot/grub/grub.cfg=/boot/grub/grub.cfg",
+                        "boot/grub/grub.cfg=/boot/grub/furrbyte-loader.cfg",
                     ],
                     None,
                 )?;
@@ -2044,7 +2084,7 @@ mod tests {
         let disks = list_candidate_disks(&sys, &proc_mounts).unwrap();
         assert_eq!(disks.len(), 2);
         assert_eq!(disks[0].kernel_name, "nvme0n1");
-        assert!(disks[0].serial.starts_with("NOSERIAL-nvme0n1-"));
+        assert!(disks[0].serial.starts_with("UNIDENTIFIED-nvme0n1-"));
         assert!(!disks[0].mounted);
         assert_eq!(disks[1].kernel_name, "sda");
         assert_eq!(disks[1].serial, "MX500-123");
@@ -2189,6 +2229,11 @@ mod tests {
 
         req.root_partition = Some(linux_part.path.clone());
         assert!(validate_dualboot_layout(&ins, &req, &esp).is_ok());
+        for (fs_type, gpt_type) in [("ntfs", ""), ("BitLocker", ""), ("", "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7")] {
+            ins.partitions[2].fstype = fs_type.to_string();
+            ins.partitions[2].part_type = gpt_type.to_string();
+            assert!(validate_dualboot_layout(&ins, &req, &esp).is_err());
+        }
     }
 
     #[test]

@@ -2,9 +2,7 @@
 
 ## Scope & Honest Security Posture
 
-Furrbyte Linux is currently in **Milestone M1.0 (Engineering Foundation)**.
-- **Implemented security controls** today are restricted to build-time supply-chain and host-safety checks (`furrbyte_build`: workspace isolation validation, non-root guardrails, HTTPS manifest enforcement, fail-closed SHA-256 verification, and isolated `GNUPGHOME` GPG signature verification).
-- **Runtime security controls** (kernel hardening, MAC via SELinux/AppArmor, seccomp/namespaces sandboxing, LUKS2 storage encryption, signed `.fur` repositories, and OPSEC privacy profiles) are **planned for Milestones M3–M6** and are **not implemented**.
+Developer Beta 1 ships a signed native package repository, AppArmor profiles, a host firewall and LUKS2 installation. The published Beta 1 images predate the current installer and package-manager fixes. Use disposable virtual disks when testing those images. See the [security baseline](docs/security/security-baseline.md) for the controls and their limits.
 
 ## Mandatory Repository & Build Security Rules
 

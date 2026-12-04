@@ -6,7 +6,7 @@ use crate::db::{
 };
 use crate::error::{FurError, FurResult};
 use crate::metadata::{ArchiveLimits, FileEntry, FileEntryType};
-use crate::path::{normalize_rel_path, safe_join_no_parent_symlink_escape};
+use crate::path::safe_join_no_parent_symlink_escape;
 use crate::planner::{plan_install_or_upgrade, plan_remove};
 use crate::triggers::{run_declarative_triggers, TriggerOutcome};
 use chrono::Utc;
@@ -109,12 +109,15 @@ pub struct RecoverReport {
     pub cleaned_paths: Vec<String>,
 }
 
+#[cfg(test)]
+thread_local! { static TEST_FAULT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
+#[cfg(test)]
+pub(crate) fn set_test_fault(point: Option<&'static str>) { TEST_FAULT.set(point); }
+
 fn check_injected_fault(point: &str) -> FurResult<()> {
-    if let Ok(val) = std::env::var("FURPKG_INJECT_FAULT") {
-        if val.trim() == point {
-            return Err(FurError::InjectedFault(point.to_string()));
-        }
-    }
+    #[cfg(test)]
+    if TEST_FAULT.get() == Some(point) { return Err(FurError::InjectedFault(point.into())); }
+    let _ = point;
     Ok(())
 }
 
@@ -124,8 +127,15 @@ fn active_tx_path(root: &Path) -> PathBuf {
 
 fn ensure_no_active_tx(root: &Path) -> FurResult<()> {
     let p = active_tx_path(root);
-    if p.exists() {
-        let raw = fs::read_to_string(&p)?;
+    let mut pending = p.clone();
+    if !p.exists() && p.parent().unwrap().is_dir() {
+        for entry in fs::read_dir(p.parent().unwrap())? {
+            let item = entry?;
+            if item.file_name().to_string_lossy().starts_with("batch-") { pending = item.path(); break; }
+        }
+    }
+    if pending.exists() {
+        let raw = fs::read_to_string(&pending)?;
         let tx: ActiveTransaction = serde_json::from_str(&raw).map_err(|e| {
             FurError::CorruptArchive(format!("corrupt active transaction journal: {e}"))
         })?;
@@ -160,9 +170,7 @@ fn write_active_tx(root: &Path, tx: &ActiveTransaction) -> FurResult<()> {
 fn sync_dir(dir: &Path) -> FurResult<()> {
     #[cfg(unix)]
     {
-        if let Ok(f) = File::open(dir) {
-            let _ = f.sync_all();
-        }
+        File::open(dir)?.sync_all()?;
     }
     #[cfg(not(unix))]
     {
@@ -254,13 +262,13 @@ fn apply_install_or_upgrade(
         };
 
         for entry in &pkg.files {
+            let mut transferred = false;
             if let Some(owner) =
                 find_conflicting_file_owner(&conn, &entry.path, entry.entry_type, exclude)?
             {
-                return Err(FurError::OwnershipConflict {
-                    path: entry.path.clone(),
-                    owner,
-                });
+                transferred = verified_pkgs.iter().any(|other| other.info.name == owner
+                    && !other.files.iter().any(|f| f.path == entry.path));
+                if !transferred { return Err(FurError::OwnershipConflict { path: entry.path.clone(), owner }); }
             }
             if entry.entry_type != FileEntryType::Dir {
                 if let Some(other) = batch_claimed_non_dirs.insert(entry.path.clone(), pkg.info.name.clone()) {
@@ -281,10 +289,23 @@ fn apply_install_or_upgrade(
                         }
                     }
                     FileEntryType::File | FileEntryType::Symlink => {
-                        if !old_owned.contains(&entry.path) {
+                        if meta.is_dir() || (!transferred && !old_owned.contains(&entry.path)) {
                             return Err(FurError::UnmanagedConflict(entry.path.clone()));
                         }
                     }
+                }
+            }
+        }
+    }
+
+    for package in &verified_pkgs {
+        for entry in &package.files {
+            if entry.entry_type == FileEntryType::Dir && batch_claimed_non_dirs.contains_key(&entry.path) {
+                return Err(FurError::UnmanagedConflict(entry.path.clone()));
+            }
+            for parent in Path::new(&entry.path).ancestors().skip(1) {
+                if let Some(owner) = batch_claimed_non_dirs.get(parent.to_str().unwrap_or_default()) {
+                    return Err(FurError::OwnershipConflict { path: entry.path.clone(), owner: owner.clone() });
                 }
             }
         }
@@ -300,45 +321,52 @@ fn apply_install_or_upgrade(
             total_steps
         ));
     }
-    for (step_idx, step) in plan.into_iter().enumerate() {
-        let archive_path = &archives[step.index];
-        let pkg = &verified_pkgs[step.index];
-        let action = if step.is_upgrade { "upgrade" } else { "install" };
-        let verb = if step.is_upgrade { "Upgrading" } else { "Installing" };
-        let num = step_idx + 1;
-        let pct = (((step_idx * 100) / total_steps.max(1)).min(99)) as u8;
-        let bar = crate::progress::render_bar(pct, 20);
-        let ver_desc = if let Some(ref old_v) = step.old_version {
-            format!("{old_v} -> {}-{}", pkg.info.version, pkg.info.release)
-        } else {
-            format!("{}-{}", pkg.info.version, pkg.info.release)
-        };
-        crate::progress::emit_inplace(&format!(
-            "[{num:>2}/{total_steps}] {bar} {pct:>3}% {verb} {} {ver_desc} ({} files)...",
-            pkg.info.name,
-            pkg.files.len()
-        ));
-        let summary = execute_single_install_or_upgrade(
-            root,
-            &mut conn,
-            archive_path,
-            pkg,
-            action,
-            step.old_version.as_deref(),
-            &verify_opts,
-            limits,
-            live,
-        )?;
-        let done_pct = (((num * 100) / total_steps.max(1)).min(100)) as u8;
-        let done_bar = crate::progress::render_bar(done_pct, 20);
-        crate::progress::finish_line(&format!(
-            "[{num:>2}/{total_steps}] {done_bar} {done_pct:>3}% {verb} {} {ver_desc} ({} files) OK",
-            pkg.info.name,
-            pkg.files.len()
-        ));
-        summaries.push(summary);
+    run_batch(root, opts.allow_live_root, &mut conn, |conn| {
+        for (step_idx, step) in plan.into_iter().enumerate() {
+            let archive_path = &archives[step.index];
+            let pkg = &verified_pkgs[step.index];
+            let action = if step.is_upgrade { "upgrade" } else { "install" };
+            let verb = if step.is_upgrade { "Upgrading" } else { "Installing" };
+            let num = step_idx + 1;
+            let pct = (((step_idx * 100) / total_steps.max(1)).min(99)) as u8;
+            let bar = crate::progress::render_bar(pct, 20);
+            let ver_desc = if let Some(ref old_v) = step.old_version {
+                format!("{old_v} -> {}-{}", pkg.info.version, pkg.info.release)
+            } else {
+                format!("{}-{}", pkg.info.version, pkg.info.release)
+            };
+            crate::progress::emit_inplace(&format!(
+                "[{num:>2}/{total_steps}] {bar} {pct:>3}% {verb} {} {ver_desc} ({} files)...",
+                pkg.info.name,
+                pkg.files.len()
+            ));
+            let summary = execute_single_install_or_upgrade(
+                root,
+                conn,
+                archive_path,
+                pkg,
+                action,
+                step.old_version.as_deref(),
+                &verify_opts,
+                limits,
+                &batch_claimed_non_dirs,
+            )?;
+            let done_pct = (((num * 100) / total_steps.max(1)).min(100)) as u8;
+            let done_bar = crate::progress::render_bar(done_pct, 20);
+            crate::progress::finish_line(&format!(
+                "[{num:>2}/{total_steps}] {done_bar} {done_pct:>3}% {verb} {} {ver_desc} ({} files) OK",
+                pkg.info.name,
+                pkg.files.len()
+            ));
+            stash_journal(root, step_idx)?;
+            summaries.push(summary);
+        }
+        Ok(())
+    })?;
+    for op in &mut summaries {
+        let pkg = verified_pkgs.iter().find(|p| p.info.name == op.package_name).unwrap();
+        op.triggers = run_declarative_triggers(root, &pkg.info.triggers, live)?;
     }
-
     Ok(summaries)
 }
 
@@ -352,7 +380,7 @@ fn execute_single_install_or_upgrade(
     old_version: Option<&str>,
     verify_opts: &VerifyOptions,
     limits: ArchiveLimits,
-    live: bool,
+    claimed: &BTreeMap<String, String>,
 ) -> FurResult<PackageOpSummary> {
     let tx_id = new_tx_id(action, &pkg.info.name);
     let tx_base = state_dir(root).join(TX_DIR);
@@ -361,12 +389,16 @@ fn execute_single_install_or_upgrade(
     let staging_abs = tx_base.join(&staging_rel);
     let backup_abs = tx_base.join(&backup_rel);
     fs::create_dir_all(&staging_abs)?;
-    fs::create_dir_all(&backup_abs)?;
+    create_durable_dirs(&backup_abs)?;
 
     // Stage payload onto target root filesystem while re-verifying every byte
-    let _staged_verified =
+    let staged =
         verify_and_optionally_stage(archive_path, verify_opts, limits, Some(&staging_abs))?;
 
+    if staged.archive_sha256 != pkg.archive_sha256 || staged.info_sha256 != pkg.info_sha256 || staged.files_sha256 != pkg.files_sha256 {
+        return Err(FurError::CorruptArchive("archive changed after preflight verification".into()));
+    }
+    let old_configs = get_package(conn, &pkg.info.name)?.map(|p| p.config_files).unwrap_or_default();
     let old_files_map: BTreeMap<String, FileEntry> = if action == "upgrade" {
         get_package_files(conn, &pkg.info.name)?
             .into_iter()
@@ -386,14 +418,14 @@ fn execute_single_install_or_upgrade(
     let mut config_notices = Vec::new();
 
     for (old_path, old_entry) in &old_files_map {
-        if !new_paths.contains(old_path) {
+        if !new_paths.contains(old_path) && !claimed.contains_key(old_path) {
             if old_entry.entry_type == FileEntryType::Dir {
                 if count_other_owners(conn, old_path, &pkg.info.name)? == 0 {
                     obsolete_dirs.push(old_path.clone());
                 }
             } else {
                 // If user modified a config file that was removed in new version, preserve it!
-                if cfg_set.contains(old_path.as_str()) && is_entry_modified_on_disk(root, old_entry)? {
+                if old_configs.contains(old_path) && is_entry_modified_on_disk(root, old_entry)? {
                     preserved_files.push(old_path.clone());
                 } else {
                     obsolete_paths.push(old_path.clone());
@@ -426,85 +458,87 @@ fn execute_single_install_or_upgrade(
     tx.state = TxState::Applying;
     write_active_tx(root, &tx)?;
 
-    // 1. Create directories (shallowest first)
-    let mut dir_entries: Vec<&FileEntry> = pkg
-        .files
-        .iter()
-        .filter(|e| e.entry_type == FileEntryType::Dir)
-        .collect();
-    dir_entries.sort_by(|a, b| a.path.len().cmp(&b.path.len()).then_with(|| a.path.cmp(&b.path)));
-    for entry in dir_entries {
-        let abs = safe_join_no_parent_symlink_escape(root, &entry.path)?;
-        if !abs.exists() {
-            create_dir_tracking(root, &entry.path, entry.parsed_mode()?, &mut tx.created_dirs)?;
+    let mut placements = Vec::new();
+    let mut directories = BTreeMap::new();
+    for entry in &pkg.files {
+        for parent in Path::new(&entry.path).ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
+            directories.entry(parent.to_string_lossy().into_owned()).or_insert(0o755);
         }
-    }
-    write_active_tx(root, &tx)?;
-
-    // 2. Place files and symlinks (backing up any existing target path first)
-    let non_dirs: Vec<&FileEntry> = pkg
-        .files
-        .iter()
-        .filter(|e| e.entry_type != FileEntryType::Dir)
-        .collect();
-    let midpoint = (non_dirs.len() / 2).max(1);
-
-    for (idx, entry) in non_dirs.iter().enumerate() {
-        if idx == midpoint {
-            write_active_tx(root, &tx)?;
-            check_injected_fault("mid_apply")?;
+        if entry.entry_type == FileEntryType::Dir {
+            directories.insert(entry.path.clone(), entry.parsed_mode()?);
+            continue;
         }
-        let _target_abs = safe_join_no_parent_symlink_escape(root, &entry.path)?;
-        if let Some(parent_rel) = entry.path.rsplit_once('/').map(|(p, _)| p) {
-            create_dir_tracking(root, parent_rel, 0o755, &mut tx.created_dirs)?;
-        }
-
-        // Check config preservation on upgrade:
-        // If this path is a declared config_file, already existed in old package, was modified by user,
-        // AND the new package's sha256 differs from old package's sha256 -> keep user file, write `.furnew`!
-        let mut actual_rel = entry.path.clone();
-        if action == "upgrade" && cfg_set.contains(entry.path.as_str()) {
-            if let Some(old_entry) = old_files_map.get(&entry.path) {
-                if old_entry.sha256 != entry.sha256 && is_entry_modified_on_disk(root, old_entry)? {
-                    actual_rel = format!("{}.furnew", entry.path);
-                    config_notices.push(format!(
-                        "preserved user-modified '{}'; installed new default at '{}'",
-                        entry.path, actual_rel
-                    ));
+        let mut dest = entry.path.clone();
+        if cfg_set.contains(entry.path.as_str()) {
+            if let Some(old) = old_files_map.get(&entry.path) {
+                if is_entry_modified_on_disk(root, old)? {
                     preserved_files.push(entry.path.clone());
+                    if old.sha256 == entry.sha256 { continue; }
+                    dest.push_str(".furnew");
+                    config_notices.push(format!("preserved '{}'; new default at '{}'", entry.path, dest));
                 }
             }
         }
-
-        let actual_abs = safe_join_no_parent_symlink_escape(root, &actual_rel)?;
-
-        // Back up existing path if present before replacing
-        if fs::symlink_metadata(&actual_abs).is_ok() {
-            backup_path_to(&actual_abs, &backup_abs.join(&actual_rel))?;
-            tx.backed_up_paths.push(actual_rel.clone());
+        let path = safe_join_no_parent_symlink_escape(root, &dest)?;
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => return Err(FurError::UnmanagedConflict(dest)),
+            Ok(_) => tx.backed_up_paths.push(dest.clone()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
-
+        tx.placed_paths.push(dest.clone());
+        placements.push((entry, dest));
+    }
+    for (dir, _) in &directories {
+        let abs = safe_join_no_parent_symlink_escape(root, dir)?;
+        if !abs.try_exists()? { tx.created_dirs.push(dir.clone()); }
+    }
+    tx.backed_up_paths.extend(obsolete_paths.iter().cloned());
+    // Log the entire intent before the first change. An absent backup means that
+    // the original was never moved, or that a previous recovery restored it.
+    write_active_tx(root, &tx)?;
+    let backups: BTreeSet<_> = tx.backed_up_paths.iter().collect();
+    let mut changed_dirs = BTreeSet::new();
+    for (dir, mode) in &directories {
+        let abs = safe_join_no_parent_symlink_escape(root, dir)?;
+        if !abs.try_exists()? {
+            fs::create_dir(&abs)?;
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&abs, fs::Permissions::from_mode(*mode))?;
+            changed_dirs.insert(abs.parent().unwrap().to_path_buf());
+        }
+    }
+    let midpoint = placements.len() / 2;
+    for (idx, (entry, dest)) in placements.into_iter().enumerate() {
+        let path = safe_join_no_parent_symlink_escape(root, &dest)?;
+        if backups.contains(&dest) {
+            backup_path_to(&path, &backup_abs.join(&dest))?;
+            check_injected_fault("after_backup")?;
+        }
         match entry.entry_type {
             FileEntryType::File => {
                 let staged_file = staging_abs.join(&entry.path);
-                move_path_exdev_safe(&staged_file, &actual_abs)?;
-                tx.placed_paths.push(actual_rel.clone());
+                match fs::rename(&staged_file, &path) {
+                    Ok(()) => {}
+                    Err(e) if e.raw_os_error() == Some(libc::EXDEV) => move_path_exdev_safe(&staged_file, &path)?,
+                    Err(e) => return Err(e.into()),
+                }
             }
-            FileEntryType::Symlink => {
-                let link_target = entry.target.as_deref().unwrap_or("");
-                create_symlink(link_target, &actual_abs)?;
-                tx.placed_paths.push(actual_rel.clone());
-            }
+            FileEntryType::Symlink => create_symlink(entry.target.as_deref().unwrap_or(""), &path)?,
             FileEntryType::Dir => unreachable!(),
         }
+        changed_dirs.insert(path.parent().unwrap().to_path_buf());
+        if idx == midpoint { check_injected_fault("mid_apply")?; }
     }
+
+    for dir in changed_dirs { sync_dir(&dir)?; }
 
     // Back up obsolete files so rollback can restore them if SQLite commit fails
     for obs in &obsolete_paths {
         let obs_abs = safe_join_no_parent_symlink_escape(root, obs)?;
         if fs::symlink_metadata(&obs_abs).is_ok() {
             backup_path_to(&obs_abs, &backup_abs.join(obs))?;
-            tx.backed_up_paths.push(obs.clone());
+
         }
     }
 
@@ -522,17 +556,6 @@ fn execute_single_install_or_upgrade(
         old_version,
     )?;
 
-    // 4. Transition journal -> COMMITTED
-    tx.state = TxState::Committed;
-    write_active_tx(root, &tx)?;
-    check_injected_fault("after_db_commit")?;
-
-    // 5. Finalize post-commit cleanup (prune obsolete dirs & delete staging/backup/journal)
-    finalize_committed_tx(root, &tx)?;
-
-    // 6. Execute declarative triggers
-    let triggers = run_declarative_triggers(root, &pkg.info.triggers, live)?;
-
     Ok(PackageOpSummary {
         tx_id,
         action: action.to_string(),
@@ -542,7 +565,7 @@ fn execute_single_install_or_upgrade(
         files_affected: pkg.files.len(),
         preserved_files,
         config_notices,
-        triggers,
+        triggers: Vec::new(),
     })
 }
 
@@ -591,12 +614,17 @@ pub fn remove_packages(
 
     let live = is_live_root(root);
     let mut summaries = Vec::with_capacity(ordered.len());
-    for name in ordered {
-        let (pkg, files) = files_by_pkg.remove(&name).unwrap();
-        let summary = execute_single_remove(root, &mut conn, &pkg, &files, opts, live)?;
-        summaries.push(summary);
+    run_batch(root, opts.allow_live_root, &mut conn, |conn| {
+            for (index, name) in ordered.iter().enumerate() {
+                let (pkg, files) = &files_by_pkg[name];
+                summaries.push(execute_single_remove(root, conn, pkg, files, opts)?);
+                stash_journal(root, index)?;
+            }
+            Ok(())
+    })?;
+    for op in &mut summaries {
+        op.triggers = run_declarative_triggers(root, &files_by_pkg[&op.package_name].0.triggers, live)?;
     }
-
     Ok(summaries)
 }
 
@@ -606,13 +634,12 @@ fn execute_single_remove(
     pkg: &InstalledPackage,
     files: &[FileEntry],
     opts: &TxOptions,
-    live: bool,
 ) -> FurResult<PackageOpSummary> {
     let tx_id = new_tx_id("remove", &pkg.name);
     let tx_base = state_dir(root).join(TX_DIR);
     let backup_rel = format!("backup/{tx_id}");
     let backup_abs = tx_base.join(&backup_rel);
-    fs::create_dir_all(&backup_abs)?;
+    create_durable_dirs(&backup_abs)?;
 
     let cfg_set: BTreeSet<&str> = pkg.config_files.iter().map(|s| s.as_str()).collect();
     let mut to_remove_files = Vec::new();
@@ -657,6 +684,8 @@ fn execute_single_remove(
     tx.state = TxState::Applying;
     write_active_tx(root, &tx)?;
 
+    tx.backed_up_paths = to_remove_files.clone();
+    write_active_tx(root, &tx)?;
     let midpoint = (to_remove_files.len() / 2).max(1);
     for (idx, rel) in to_remove_files.iter().enumerate() {
         if idx == midpoint {
@@ -666,7 +695,7 @@ fn execute_single_remove(
         let abs = safe_join_no_parent_symlink_escape(root, rel)?;
         if fs::symlink_metadata(&abs).is_ok() {
             backup_path_to(&abs, &backup_abs.join(rel))?;
-            tx.backed_up_paths.push(rel.clone());
+
         }
     }
 
@@ -675,13 +704,6 @@ fn execute_single_remove(
 
     let old_ver = format!("{}-{}", pkg.version, pkg.release);
     commit_remove(conn, &tx_id, &pkg.name, &old_ver)?;
-
-    tx.state = TxState::Committed;
-    write_active_tx(root, &tx)?;
-    check_injected_fault("after_db_commit")?;
-
-    finalize_committed_tx(root, &tx)?;
-    let triggers = run_declarative_triggers(root, &pkg.triggers, live)?;
 
     Ok(PackageOpSummary {
         tx_id,
@@ -692,7 +714,7 @@ fn execute_single_remove(
         files_affected: to_remove_files.len(),
         preserved_files,
         config_notices: Vec::new(),
-        triggers,
+        triggers: Vec::new(),
     })
 }
 
@@ -818,6 +840,54 @@ pub fn recover_root(root: &Path, allow_live_root: bool) -> FurResult<RecoverRepo
     let _sdir = ensure_initialized_root(root, allow_live_root)?;
     let _lock = RootLock::acquire(root, allow_live_root)?;
 
+    recover_pending(root, allow_live_root)
+}
+
+fn stash_journal(root: &Path, index: usize) -> FurResult<()> {
+    let path = active_tx_path(root);
+    fs::rename(&path, path.with_file_name(format!("batch-{index:08}.json")))?;
+    sync_dir(path.parent().unwrap())
+}
+
+fn run_batch(
+    root: &Path, allow_live_root: bool, conn: &mut rusqlite::Connection,
+    apply: impl FnOnce(&mut rusqlite::Connection) -> FurResult<()>,
+) -> FurResult<()> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let result = apply(conn).and_then(|_| Ok(conn.execute_batch("COMMIT")?));
+    if result.is_err() && !conn.is_autocommit() { conn.execute_batch("ROLLBACK")?; }
+    if matches!(result, Err(FurError::InjectedFault(_))) { return result; }
+    if result.is_ok() {
+        check_injected_fault("after_sqlite_commit")?;
+        check_injected_fault("after_db_commit")?;
+    }
+    recover_pending(root, allow_live_root)?;
+    result
+}
+
+fn recover_pending(root: &Path, allow_live_root: bool) -> FurResult<RecoverReport> {
+    let path = active_tx_path(root);
+    let mut report = recover_journal(root, allow_live_root)?;
+    let dir = path.parent().unwrap();
+    let mut logs = Vec::new();
+    if dir.is_dir() {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("batch-") && n.ends_with(".json")) {
+                logs.push(path);
+            }
+        }
+    }
+    logs.sort();
+    for log in logs.into_iter().rev() {
+        fs::rename(log, &path)?;
+        sync_dir(dir)?;
+        report = recover_journal(root, allow_live_root)?;
+    }
+    Ok(report)
+}
+
+fn recover_journal(root: &Path, allow_live_root: bool) -> FurResult<RecoverReport> {
     let journal_path = active_tx_path(root);
     if !journal_path.exists() {
         return Ok(RecoverReport {
@@ -841,7 +911,10 @@ pub fn recover_root(root: &Path, allow_live_root: bool) -> FurResult<RecoverRepo
     let mut restored_paths = Vec::new();
     let mut cleaned_paths = Vec::new();
 
-    let resolution = match tx.state {
+    let committed: bool = open_db(root, allow_live_root)?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history WHERE tx_id = ?1)", [&tx.tx_id], |row| row.get(0)
+    )?;
+    let resolution = match if committed { TxState::Committed } else { tx.state } {
         TxState::Prepared => {
             cleanup_tx_dirs(root, &tx)?;
             "aborted PREPARED transaction before filesystem mutation".to_string()
@@ -850,12 +923,12 @@ pub fn recover_root(root: &Path, allow_live_root: bool) -> FurResult<RecoverRepo
             // Roll back: remove newly placed files, restore backups, prune newly created empty dirs
             let backup_set: BTreeSet<&str> = tx.backed_up_paths.iter().map(|s| s.as_str()).collect();
             for rel in tx.placed_paths.iter().rev() {
+                if backup_set.contains(rel.as_str()) { continue; }
                 let abs = safe_join_no_parent_symlink_escape(root, rel)?;
                 if fs::symlink_metadata(&abs).is_ok() {
-                    let _ = fs::remove_file(&abs);
-                    if !backup_set.contains(rel.as_str()) {
-                        cleaned_paths.push(rel.clone());
-                    }
+                    fs::remove_file(&abs)?;
+                    sync_dir(abs.parent().unwrap())?;
+                    cleaned_paths.push(rel.clone());
                 }
             }
             for rel in &tx.backed_up_paths {
@@ -864,9 +937,6 @@ pub fn recover_root(root: &Path, allow_live_root: bool) -> FurResult<RecoverRepo
                     let dst = safe_join_no_parent_symlink_escape(root, rel)?;
                     if let Some(p) = dst.parent() {
                         fs::create_dir_all(p)?;
-                    }
-                    if fs::symlink_metadata(&dst).is_ok() {
-                        let _ = fs::remove_file(&dst);
                     }
                     move_path_exdev_safe(&src, &dst)?;
                     restored_paths.push(rel.clone());
@@ -883,14 +953,6 @@ pub fn recover_root(root: &Path, allow_live_root: bool) -> FurResult<RecoverRepo
             "rolled back uncommitted APPLYING transaction; filesystem matches pre-transaction SQLite state".to_string()
         }
         TxState::Committed => {
-            // Roll forward: finish removing any leftover obsolete files & dirs, then clear tx
-            for rel in &tx.obsolete_paths {
-                let abs = safe_join_no_parent_symlink_escape(root, rel)?;
-                if fs::symlink_metadata(&abs).is_ok() {
-                    let _ = fs::remove_file(&abs);
-                    cleaned_paths.push(rel.clone());
-                }
-            }
             finalize_committed_tx(root, &tx)?;
             "rolled forward COMMITTED transaction and completed post-commit cleanup".to_string()
         }
@@ -931,6 +993,7 @@ fn cleanup_tx_dirs(root: &Path, tx: &ActiveTransaction) -> FurResult<()> {
     let jp = active_tx_path(root);
     if jp.exists() {
         fs::remove_file(&jp)?;
+        sync_dir(jp.parent().unwrap())?;
     }
     Ok(())
 }
@@ -939,69 +1002,45 @@ fn cleanup_tx_dirs(root: &Path, tx: &ActiveTransaction) -> FurResult<()> {
 /// such as Btrfs subvolumes (`@` -> `@home`, `@var-log`) or separate `/boot` partitions.
 fn move_path_exdev_safe(src: &Path, dst: &Path) -> FurResult<()> {
     match fs::rename(src, dst) {
-        Ok(()) => Ok(()),
+        Ok(()) => {},
         Err(e) if e.raw_os_error() == Some(18) => {
             let meta = fs::symlink_metadata(src)?;
             let parent = dst.parent().ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, "destination has no parent")
             })?;
-            let fname = dst
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("entry");
-            let tmp = parent.join(format!(".furpkg-xdev-{fname}.tmp"));
-            let _ = fs::remove_file(&tmp);
+            let scratch = tempfile::Builder::new().prefix(".furpkg-move-").tempdir_in(parent)?;
+            let tmp = scratch.path().join("entry");
             if meta.file_type().is_symlink() {
                 let target = fs::read_link(src)?;
                 std::os::unix::fs::symlink(&target, &tmp)?;
             } else {
                 fs::copy(src, &tmp)?;
                 fs::set_permissions(&tmp, meta.permissions())?;
+                File::open(&tmp)?.sync_all()?;
             }
             fs::rename(&tmp, dst)?;
-            let _ = fs::remove_file(src);
-            Ok(())
+            sync_dir(parent)?;
+            fs::remove_file(src)?;
         }
-        Err(e) => Err(e.into()),
+        Err(e) => return Err(e.into()),
     }
+    sync_dir(dst.parent().unwrap())?;
+    sync_dir(src.parent().unwrap())
+}
+
+fn create_durable_dirs(path: &Path) -> FurResult<()> {
+    if path.is_dir() { return Ok(()); }
+    let parent = path.parent().ok_or_else(|| std::io::Error::other("directory has no parent"))?;
+    create_durable_dirs(parent)?;
+    fs::create_dir(path)?;
+    sync_dir(parent)
 }
 
 fn backup_path_to(src: &Path, dst: &Path) -> FurResult<()> {
     if let Some(p) = dst.parent() {
-        fs::create_dir_all(p)?;
+        create_durable_dirs(p)?;
     }
     move_path_exdev_safe(src, dst)?;
-    Ok(())
-}
-
-fn create_dir_tracking(
-    root: &Path,
-    norm_rel: &str,
-    mode: u32,
-    created_dirs: &mut Vec<String>,
-) -> FurResult<()> {
-    let norm = normalize_rel_path(norm_rel)?;
-    let mut cur_rel = String::new();
-    let segments: Vec<&str> = norm.split('/').collect();
-    for (idx, seg) in segments.iter().enumerate() {
-        if !cur_rel.is_empty() {
-            cur_rel.push('/');
-        }
-        cur_rel.push_str(seg);
-        let abs = safe_join_no_parent_symlink_escape(root, &cur_rel)?;
-        if fs::symlink_metadata(&abs).is_err() {
-            fs::create_dir(&abs)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let dir_mode = if idx + 1 == segments.len() { mode } else { 0o755 };
-                fs::set_permissions(&abs, fs::Permissions::from_mode(dir_mode))?;
-            }
-            if !created_dirs.contains(&cur_rel) {
-                created_dirs.push(cur_rel.clone());
-            }
-        }
-    }
     Ok(())
 }
 

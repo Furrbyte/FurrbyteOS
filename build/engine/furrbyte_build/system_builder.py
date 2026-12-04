@@ -9,6 +9,7 @@ import platform
 import re
 import shlex
 import shutil
+import tempfile
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -42,7 +43,7 @@ from furrbyte_build.toolchain import (
     analyze_readelf_output,
     compute_step_fingerprint,
 )
-from furrbyte_build.verify import verify_sources
+from furrbyte_build.verify import stage_verified_inputs, verify_sources
 from furrbyte_build.workspace import WORKSPACE_SUBDIRS, validate_workspace
 
 STAGE2_NAME = "chroot-temp-tools"
@@ -205,7 +206,7 @@ mount --bind "$SOURCES_HOST" "$LFS/sources"
 mount -o remount,ro,bind "$LFS/sources"
 mount --bind "$BUILD_HOST" "$LFS/build"
 mount --bind "$RECIPES_HOST" "$LFS/recipes"
-mount -o remount,ro,bind "$LFS/recipes" 2>/dev/null || true
+mount -o remount,ro,bind "$LFS/recipes"
 
 exec chroot "$LFS" /usr/bin/env -i \
   HOME=/root \
@@ -230,6 +231,7 @@ def build_chroot_command(
     recipe_filename: str,
     phase: str,
     jobs: int,
+    source_dir: Path | None = None,
 ) -> list[str]:
     """Construct the rootless `podman unshare` + private mount/pid ns + `chroot` command."""
     ws = workspace.resolve()
@@ -253,7 +255,7 @@ def build_chroot_command(
         _CHROOT_ENTER_SCRIPT,
         "furrbyte-chroot",
         str(lfs_root),
-        str(ws / "sources"),
+        str(source_dir or ws / "sources"),
         str(step_build_dir.resolve()),
         str(recipes_mount),
         str(jobs),
@@ -720,7 +722,6 @@ def build_stage(
         "target_triplet": TARGET_TRIPLET,
         "lfs_root": str(lfs_root),
         "prev_stage_fingerprint": prev_fp,
-        "kernel_config_sha256": kernel_frag_sha,
     }
 
     try:
@@ -739,7 +740,7 @@ def build_stage(
         )
 
     try:
-        with lock_ctx:
+        with lock_ctx, tempfile.TemporaryDirectory(prefix="verified-", dir=ws / "tmp") as inputs_dir:
             # Stage 2 initial FHS init script runs cleanly inside chroot before gettext-temp
             if stage == STAGE2_NAME and step_only is None and not (ws / "rootfs" / "etc" / "passwd").is_file():
                 init_dir = ws / "build" / state_tag / "_fhs-init"
@@ -778,7 +779,8 @@ def build_stage(
                 for dep in step.depends_on:
                     if dep in fingerprints:
                         dep_fps[dep] = fingerprints[dep]
-                fingerprints[sid] = compute_step_fingerprint(step, src_map, rsha, common_sha, env_params, dep_fps)
+                step_env = {**env_params, "kernel_config_sha256": kernel_frag_sha} if sid == "linux-kernel" else env_params
+                fingerprints[sid] = compute_step_fingerprint(step, src_map, rsha, common_sha, step_env, dep_fps)
 
             if step_only:
                 for dep in stage_steps[step_only].depends_on:
@@ -844,6 +846,7 @@ def build_stage(
                 step_log_dir = logs_root / sid
                 step_log_dir.mkdir(parents=True, exist_ok=True)
 
+                stage_verified_inputs(ws / "sources", Path(inputs_dir), (src_map[k] for k in step.sources))
                 track_files = stage in (STAGE3_NAME, STAGE4_NAME) and sid not in HOST_USERNS_STEPS
                 before_snapshot = _snapshot_rootfs_files(lfs_root) if track_files else None
 
@@ -866,7 +869,7 @@ def build_stage(
                             "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                         }
                     else:
-                        cmd = build_chroot_command(ws, recipes_dir, step_build_dir, rpath.name, phase, jobs)
+                        cmd = build_chroot_command(ws, recipes_dir, step_build_dir, rpath.name, phase, jobs, Path(inputs_dir))
                         run_env = None
                         if sid == "linux-kernel" and phase == "configure" and kernel_frag.is_file():
                             shutil.copy2(kernel_frag, step_build_dir / "m1-x86_64.config")

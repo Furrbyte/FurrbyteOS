@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand};
 use libfur::repo::{
     repo_client_add, repo_client_check_updates, repo_client_install_or_upgrade,
     repo_client_list_repos, repo_client_search, repo_client_sync, repo_client_system_upgrade,
-    SystemUpgradeReport,
+    run_live_post_upgrade_hooks, SystemUpgradeReport,
 };
 use libfur::{
     generate_ed25519_keypair, get_package, get_package_files, init_root, install_packages,
@@ -275,10 +275,7 @@ enum Commands {
 }
 
 fn resolve_now(arg: Option<&str>) -> Result<DateTime<Utc>, String> {
-    let raw = arg
-        .map(|s| s.to_string())
-        .or_else(|| std::env::var("FURPKG_TEST_NOW_UTC").ok());
-    match raw {
+    match arg {
         Some(s) => DateTime::parse_from_rfc3339(s.trim())
             .map(|dt| dt.with_timezone(&Utc))
             .map_err(|e| format!("invalid --now-utc '{s}': {e}")),
@@ -575,6 +572,7 @@ fn run() -> Result<(), String> {
                 };
                 let res = install_packages(&root_path, &archive_paths, &opts, limits)
                     .map_err(|e| e.to_string())?;
+                run_live_post_upgrade_hooks(&root_path, &res).map_err(|e| e.to_string())?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&res).unwrap());
                 } else {
@@ -709,6 +707,7 @@ fn run() -> Result<(), String> {
                     };
                     let res = upgrade_packages(&root_path, &archive_paths, &opts, limits)
                         .map_err(|e| e.to_string())?;
+                    run_live_post_upgrade_hooks(&root_path, &res).map_err(|e| e.to_string())?;
                     print_op_summaries(&res, json);
                 } else {
                     let repo_name = resolve_repo_name(&root_path, repo.as_deref(), eff_live)?;

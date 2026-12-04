@@ -337,6 +337,24 @@ def _validate_entry_provenance(entry: SourceEntry) -> str | None:
     return None
 
 
+class _HTTPSRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"):
+            raise ValueError("Source redirect must use HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def stage_verified_inputs(source_dir: Path, destination: Path, entries) -> None:
+    """Copy the exact bytes that recipes will consume, then verify the private copy."""
+    destination.mkdir(exist_ok=True)
+    for entry in entries:
+        staged = safe_resolve_under(destination, entry.filename)
+        if not staged.exists():
+            shutil.copyfile(safe_resolve_under(source_dir, entry.filename), staged)
+        if compute_sha256(staged) != entry.sha256:
+            raise ValueError(f"staged source hash mismatch: {entry.filename}")
+
+
 def _download_https_file(url: str, dest_path: Path, timeout: int = 60) -> int:
     """Stream `url` (HTTPS only) to a `.part` temp file and atomically replace `dest_path`."""
     if not url.startswith("https://"):
@@ -346,7 +364,7 @@ def _download_https_file(url: str, dest_path: Path, timeout: int = 60) -> int:
     req = urllib.request.Request(url, headers={"User-Agent": "FurrbyteBuild/0.1"})
     bytes_written = 0
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out:
+        with urllib.request.build_opener(_HTTPSRedirect()).open(req, timeout=timeout) as resp, open(part_path, "wb") as out:
             while True:
                 chunk = resp.read(_CHUNK_SIZE)
                 if not chunk:
@@ -542,7 +560,7 @@ def verify_sources(
     sources_path: Path,
     sources_dir: Path,
     *,
-    verify_signatures: bool = False,
+    verify_signatures: bool = True,
     keyring_dir: Path | None = None,
     gpg_binary: str | None = None,
 ) -> VerificationReport:

@@ -1,5 +1,5 @@
 use crate::error::{FurError, FurResult};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Reserved manager state prefixes that no package may ever own or overwrite.
 pub const RESERVED_PREFIXES: &[&str] = &["var/lib/furpkg"];
@@ -119,85 +119,23 @@ pub fn validate_symlink_target(link_rel: &str, target: &str) -> FurResult<()> {
 /// Resolve `rel` under `root`, verifying component-by-component with `symlink_metadata` (`lstat`)
 /// that no existing parent directory component is a symlink that could redirect writes outside `root`.
 pub fn safe_join_no_parent_symlink_escape(root: &Path, norm_rel: &str) -> FurResult<PathBuf> {
-    let mut cur = root.to_path_buf();
-    let segments: Vec<&str> = norm_rel.split('/').collect();
-    for (idx, seg) in segments.iter().enumerate() {
-        if seg.is_empty() || *seg == "." || *seg == ".." {
-            return Err(FurError::InvalidPath {
-                path: norm_rel.to_string(),
-                reason: "non-normalized segment in safe_join".to_string(),
-            });
-        }
-        cur.push(seg);
-        let is_last = idx + 1 == segments.len();
-        if !is_last {
-            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-                if meta.file_type().is_symlink() {
-                    // Check where the symlink points; reject any parent symlink escape
-                    let link_target = std::fs::read_link(&cur)?;
-                    let target_str = link_target.to_string_lossy();
-                    let prefix_rel = segments[..=idx].join("/");
-                    validate_symlink_target(&prefix_rel, &target_str)?;
-                    // Also refuse writing through an existing parent symlink pointing outside root
-                    // or to an unexpected location when canonical root differs.
-                    if link_target.is_absolute() {
-                        return Err(FurError::PathEscape {
-                            path: norm_rel.to_string(),
-                            detail: format!(
-                                "existing parent symlink '{}' points to absolute path '{}'",
-                                prefix_rel, target_str
-                            ),
-                        });
-                    }
-                    // Resolve relative target strictly inside root and re-check prefix
-                    let resolved = resolve_inside_root(root, &prefix_rel, &target_str)?;
-                    if !resolved.starts_with(root) {
-                        return Err(FurError::PathEscape {
-                            path: norm_rel.to_string(),
-                            detail: format!(
-                                "existing parent symlink '{}' escapes root '{}'",
-                                prefix_rel,
-                                root.display()
-                            ),
-                        });
-                    }
-                }
-            }
+    let rel = normalize_rel_path(norm_rel)?;
+    let mut path = root.to_path_buf();
+    let mut parts = Path::new(&rel).components().peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        if parts.peek().is_none() { break; }
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_symlink() => return Err(FurError::PathEscape {
+                path: rel,
+                detail: format!("package paths must use the real parent directory: {}", path.display()),
+            }),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
     }
-    Ok(cur)
-}
-
-fn resolve_inside_root(root: &Path, link_rel: &str, target: &str) -> FurResult<PathBuf> {
-    let mut stack: Vec<String> = Vec::new();
-    if !target.starts_with('/') {
-        if let Some((parent, _)) = link_rel.rsplit_once('/') {
-            for s in parent.split('/') {
-                if !s.is_empty() {
-                    stack.push(s.to_string());
-                }
-            }
-        }
-    }
-    for comp in Path::new(target).components() {
-        match comp {
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-            Component::ParentDir => {
-                if stack.pop().is_none() {
-                    return Err(FurError::PathEscape {
-                        path: link_rel.to_string(),
-                        detail: format!("parent symlink target '{target}' escapes root"),
-                    });
-                }
-            }
-            Component::Normal(os) => stack.push(os.to_string_lossy().to_string()),
-        }
-    }
-    let mut out = root.to_path_buf();
-    for s in stack {
-        out.push(s);
-    }
-    Ok(out)
+    Ok(path)
 }
 
 #[cfg(test)]
