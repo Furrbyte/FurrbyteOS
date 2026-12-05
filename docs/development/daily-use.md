@@ -29,6 +29,32 @@ Open **Updates** in Discover for installed Flatpaks. In Writer, save the editabl
 | Play local audio and video | [VLC](https://flathub.org/apps/org.videolan.VLC) |
 | Open and browse photos | [Gwenview](https://flathub.org/apps/org.kde.gwenview) |
 
+## SSH access from another computer
+
+On the Furrbyte machine that should accept connections, run:
+
+```sh
+sudo furpkg update
+sudo furpkg install openssh-server
+install -d -m 700 ~/.ssh
+touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+cat /path/to/client-key.pub >> ~/.ssh/authorized_keys
+sudo systemctl enable --now sshd.service
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Replace `/path/to/client-key.pub` with the public key from the connecting computer. Run the key setup as the user who will receive the login. The server accepts public-key logins for ordinary users. For outgoing SSH or SFTP connections alone, install `openssh-client`.
+
+For a test on a trusted LAN with the Everyday firewall profile active, allow the connecting computer's LAN IPv4 address. Replace the example address with that computer's address.
+
+```sh
+sudo nft add rule inet furrbyte_filter input ip saddr 192.0.2.10 tcp dport 22 ct state new accept
+whoami
+ip -br -4 addr
+```
+
+This rule lasts until the firewall profile reloads or the machine reboots. From the connecting computer, run `ssh -i /path/to/client-key USER@LAPTOP_IP` and compare the host fingerprint on first login. To end access, run `sudo systemctl disable --now sshd.service` on the laptop.
+
 ## Desktop release checks
 
 - On a fresh install, find software by its display name and install it through the graphical store. Verify that native and Flatpak updates appear in their respective stores.

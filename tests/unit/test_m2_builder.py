@@ -310,10 +310,12 @@ def test_resolve_package_dag_real_catalog_missing_and_cycle(tmp_path: Path) -> N
     repo_root = Path(__file__).resolve().parents[2]
     res = resolve_package_dag(
         repo_root / "packages",
-        known_provided={"glibc", "bash", "gcc", "make", "sed"},
+        known_provided={"glibc", "bash", "gcc", "make", "sed", "zstd"},
     )
     assert res["valid"] is True
-    assert set(res["build_order"]) >= {"bzip2", "gzip", "xz", "zlib"}
+    order = res["build_order"]
+    assert set(order) >= {"bzip2", "file", "gzip", "xz", "zlib"}
+    assert all(order.index(dep) < order.index("file") for dep in ("bzip2", "xz", "zlib"))
 
     # Missing dependency must fail cleanly with explanation
     res_missing = resolve_package_dag(repo_root / "packages", known_provided=set())
