@@ -725,6 +725,7 @@ def build_package(
     no_cache: bool = False,
     build_id: str | None = None,
     repo_root: Path | None = None,
+    dependency_manifests: dict[str, str] | None = None,
 ) -> M2BuildReport:
     """Execute full fail-closed M2 offline build, staging check, manifest, provenance, and cache."""
     effective_repo = (repo_root or _find_repo_root()).resolve()
@@ -888,7 +889,12 @@ def build_package(
     ]
 
     # Step 2: Verify target build deps and compute toolchain fingerprint
-    tc_fp, dep_errors = collect_target_toolchain_fingerprint(effective_rootfs, recipe.build_deps)
+    staged = dependency_manifests or {}
+    tool_deps = [dep for dep in recipe.build_deps if re.split(r"[\s<>=!]", dep, maxsplit=1)[0] not in staged]
+    tc_fp, dep_errors = collect_target_toolchain_fingerprint(effective_rootfs, tool_deps)
+    if staged:
+        tc_fp["dependency_manifests"] = staged
+        tc_fp["digest"] = hashlib.sha256(json.dumps(tc_fp, sort_keys=True).encode()).hexdigest()
     if dep_errors:
         errors.extend(dep_errors)
         (logs_dir / "error.log").write_text("\n".join(errors) + "\n", encoding="utf-8")
@@ -1205,7 +1211,7 @@ def resolve_package_dag(
         rec = recipes_by_name[name]
         for dep in list(rec.build_deps) + list(rec.runtime_deps):
             dep_name = re.split(r"[\s<>=!]", dep.strip(), maxsplit=1)[0]
-            if not dep_name or dep_name == name:
+            if not dep_name:
                 continue
             if dep_name in recipes_by_name:
                 if dep_name not in needed:
@@ -1229,7 +1235,7 @@ def resolve_package_dag(
         seen_edges: set[str] = set()
         for dep in list(rec.build_deps) + list(rec.runtime_deps):
             dep_name = re.split(r"[\s<>=!]", dep.strip(), maxsplit=1)[0]
-            if dep_name in needed and dep_name != name and dep_name not in seen_edges:
+            if dep_name in needed and dep_name not in seen_edges:
                 seen_edges.add(dep_name)
                 in_degree[name] += 1
                 dependents[dep_name].append(name)
@@ -1257,6 +1263,8 @@ def resolve_package_dag(
     return {
         "valid": True,
         "build_order": order,
+        "dependencies": {name: sorted(parent for parent in needed if name in dependents[parent]) for name in order},
+        "recipe_paths": {name: recipes_by_name[name].recipe_path for name in order},
         "errors": [],
         "recipes": sorted(recipes_by_name.keys()),
     }

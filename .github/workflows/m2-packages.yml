@@ -1,0 +1,39 @@
+name: M2 package artifacts
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/m2-packages.yml'
+      - 'build/ci/**'
+      - 'build/engine/**'
+      - 'build/scripts/build-packages.sh'
+      - 'bootstrap/manifests/**'
+      - 'packages/core/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/m2-packages.yml'
+      - 'build/ci/**'
+      - 'build/engine/**'
+      - 'build/scripts/build-packages.sh'
+      - 'bootstrap/manifests/**'
+      - 'packages/core/**'
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Prepare native Furrbyte toolchain
+        run: bash build/ci/prepare-m2-base.sh "$HOME/m2-workspace"
+      - name: Build package closure
+        run: bash build/scripts/build-packages.sh --workspace "$HOME/m2-workspace" --fetch --jobs 4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: m2-packages-x86_64
+          path: ~/m2-workspace/artifacts/m2/batches/*/*
+          if-no-files-found: error
