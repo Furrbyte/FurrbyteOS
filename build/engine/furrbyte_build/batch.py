@@ -10,7 +10,7 @@ import tempfile
 from uuid import uuid4
 
 from .m2_builder import (
-    build_package, fetch_package_sources, load_package_recipe, pack_m2_staging_to_fur,
+    DEFAULT_BASE_PACKAGES, build_package, fetch_package_sources, load_package_recipe, pack_m2_staging_to_fur,
     resolve_package_dag,
 )
 from .toolchain import _find_repo_root
@@ -45,7 +45,7 @@ def main():
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--rootfs", type=Path)
     parser.add_argument("--furpkg", type=Path)
-    parser.add_argument("--provided", action="append", default=["bash", "gcc", "glibc", "make", "sed", "zstd"])
+    parser.add_argument("--provided", action="append", default=list(DEFAULT_BASE_PACKAGES))
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--fetch", action="store_true", help="Fetch missing inputs before offline recipe phases")
     parser.add_argument("--no-cache", action="store_true")

@@ -26,6 +26,7 @@ from furrbyte_build.verify import compute_sha256, fetch_sources, verify_sources
 from furrbyte_build.workspace import safe_resolve_under, validate_workspace
 
 DEFAULT_M2_JOBS = 20
+DEFAULT_BASE_PACKAGES = ("glibc", "bash", "gcc", "make", "sed", "zstd")
 DEFAULT_HARDENING_CFLAGS = "-O2 -pipe -D_FORTIFY_SOURCE=2 -fstack-clash-protection -fcf-protection=full"
 DEFAULT_HARDENING_CXXFLAGS = DEFAULT_HARDENING_CFLAGS
 DEFAULT_HARDENING_LDFLAGS = "-Wl,-z,relro,-z,now"
@@ -543,7 +544,7 @@ def verify_staging_tree(staging_dir: Path, recipe: PackageRecipe, rootfs: Path) 
 
     readelf_bin = rootfs / "usr" / "bin" / "readelf"
     target_ld = rootfs / "usr" / "lib" / "ld-linux-x86-64.so.2"
-    lib_dir = f"{rootfs}/usr/lib:{staging_dir}/usr/lib"
+    lib_dir = f"{staging_dir}/usr/lib:{rootfs}/usr/lib"
     for rel in recipe.elf_binaries:
         bin_path = staging_dir / rel
         if not bin_path.is_file():
@@ -573,7 +574,7 @@ def verify_staging_tree(staging_dir: Path, recipe: PackageRecipe, rootfs: Path) 
                 errors="replace",
                 check=False,
             )
-            lres = analyze_loader_list_output(lst.stdout, lfs_root=str(rootfs))
+            lres = analyze_loader_list_output(lst.stdout, lfs_root=str(rootfs), staging_lib=str(staging_dir / "usr/lib"))
             if lst.returncode != 0 or not lres["valid"]:
                 errors.append(f"DSO isolation failed for {rel}: {'; '.join(lres['errors']) or f'rc={lst.returncode}'}")
             else:
@@ -1063,15 +1064,21 @@ def build_package(
     pub_tmp.rename(pub_dir)
 
     if not cache_hit and not cache_ok_stamp.is_file():
-        cache_tmp = _build_path(ws, f"cache/m2/{pkg_id}/.{cache_key}.tmp")
-        _copy_staging_tree(pub_staging, cache_tmp / "staging")
-        (cache_tmp / "file-manifest.json").write_text(json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8", newline="\n")
-        (cache_tmp / "build-report.json").write_text(json.dumps(report_obj.to_dict(), indent=2) + "\n", encoding="utf-8", newline="\n")
-        (cache_tmp / "CACHE_COMPLETE").write_text(cache_key + "\n", encoding="utf-8", newline="\n")
-        if cache_dir.exists():
-            _host_unshare_rm_tree(cache_dir)
+        # A standalone build and a batch can finish the same package at once.
+        import fcntl
+
         cache_dir.parent.mkdir(parents=True, exist_ok=True)
-        cache_tmp.rename(cache_dir)
+        with (cache_dir.parent / ".publish.lock").open("a") as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            if not cache_ok_stamp.is_file():
+                cache_tmp = _build_path(ws, f"cache/m2/{pkg_id}/.{cache_key}.tmp")
+                _copy_staging_tree(pub_staging, cache_tmp / "staging")
+                shutil.copyfile(pub_manifest, cache_tmp / "file-manifest.json")
+                shutil.copyfile(pub_report, cache_tmp / "build-report.json")
+                (cache_tmp / "CACHE_COMPLETE").write_text(cache_key + "\n", encoding="utf-8", newline="\n")
+                if cache_dir.exists():
+                    _host_unshare_rm_tree(cache_dir)
+                cache_tmp.rename(cache_dir)
 
     _host_unshare_rm_tree(tmp_run_dir)
     return report_obj
@@ -1201,6 +1208,7 @@ def resolve_package_dag(
 
     # Expand transitive closure from requested targets
     needed: set[str] = set()
+    dependencies: dict[str, set[str]] = {}
     stack = list(target_set)
     missing_deps: list[str] = []
     while stack:
@@ -1208,12 +1216,14 @@ def resolve_package_dag(
         if name in needed:
             continue
         needed.add(name)
+        dependencies[name] = set()
         rec = recipes_by_name[name]
         for dep in list(rec.build_deps) + list(rec.runtime_deps):
             dep_name = re.split(r"[\s<>=!]", dep.strip(), maxsplit=1)[0]
             if not dep_name:
                 continue
             if dep_name in recipes_by_name:
+                dependencies[name].add(dep_name)
                 if dep_name not in needed:
                     stack.append(dep_name)
             elif dep_name not in provided:
@@ -1228,17 +1238,11 @@ def resolve_package_dag(
         }
 
     # Kahn topological sort with lexicographical tie-break
-    in_degree: dict[str, int] = {n: 0 for n in needed}
+    in_degree = {name: len(parents) for name, parents in dependencies.items()}
     dependents: dict[str, list[str]] = {n: [] for n in needed}
     for name in sorted(needed):
-        rec = recipes_by_name[name]
-        seen_edges: set[str] = set()
-        for dep in list(rec.build_deps) + list(rec.runtime_deps):
-            dep_name = re.split(r"[\s<>=!]", dep.strip(), maxsplit=1)[0]
-            if dep_name in needed and dep_name not in seen_edges:
-                seen_edges.add(dep_name)
-                in_degree[name] += 1
-                dependents[dep_name].append(name)
+        for parent in dependencies[name]:
+            dependents[parent].append(name)
 
     ready = sorted(n for n, deg in in_degree.items() if deg == 0)
     order: list[str] = []
@@ -1263,7 +1267,7 @@ def resolve_package_dag(
     return {
         "valid": True,
         "build_order": order,
-        "dependencies": {name: sorted(parent for parent in needed if name in dependents[parent]) for name in order},
+        "dependencies": {name: sorted(dependencies[name]) for name in order},
         "recipe_paths": {name: recipes_by_name[name].recipe_path for name in order},
         "errors": [],
         "recipes": sorted(recipes_by_name.keys()),
