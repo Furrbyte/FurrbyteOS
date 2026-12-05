@@ -23,6 +23,8 @@ The same runner builds bzip2, xz, zlib and [file](core/file/recipe.toml). The fi
 
 ## Building optional tools
 
+When staging `nvidia-utils 580.196.11`, run `bash packages/optional/install-nvidia-sleep.sh EXTRACTED_NVIDIA_DRIVER NVIDIA_UTILS_STAGE` before signing. Release 5 adds the matching NVIDIA suspend, hibernate and resume units, the VT-switch helper and the system-sleep hook. Declare `bash`, `kbd`, `systemd` and `util-linux` alongside the existing graphics dependencies. The vendor unit links attach the helpers to the corresponding systemd sleep transactions on install and upgrade.
+
 Download the release archives from upstream. The [build recipe](optional/build.sh) lists their filenames and SHA-256 digests and verifies all sources before extracting them. Run `bash packages/optional/build.sh SOURCE_DIR STAGES_DIR` in the Furrbyte native builder with a fresh staging directory. [The packaging script](optional/pack.py) signs the resulting stages and package groups using local development keys.
 
 The [desktop recipe](optional/build-desktop.sh) builds the KDE tools, libarchive and libzip. Stage `package-manager/gui` in the same output directory under `furrbyte-pkg-gui`, then package the desktop batch with `pack.py --desktop`. The desktop build pins [KDE Gear](https://kde.org/info/releases-26.08.3/), [libarchive](https://github.com/libarchive/libarchive/releases/tag/v3.8.11), and [libzip](https://libzip.org/download/) releases by SHA-256.
