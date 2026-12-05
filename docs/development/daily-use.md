@@ -63,7 +63,7 @@ This rule lasts until the firewall profile reloads or the machine reboots. From 
 
 ### Developer Beta 1 results, 2026-12-03
 
-QEMU ran an installed copy of `furrbyte-developer-beta1-x86_64.iso` (SHA-256 `49ff84c2ca51aa2e4e20028a06f5cb8ad6bcb784791d76112a2b4cd30cbd6d2d`) with UEFI, LUKS2, Btrfs and Plasma Wayland. The representative laptop check is pending.
+QEMU ran an installed copy of `furrbyte-developer-beta1-x86_64.iso` (SHA-256 `49ff84c2ca51aa2e4e20028a06f5cb8ad6bcb784791d76112a2b4cd30cbd6d2d`) with UEFI, LUKS2, Btrfs and Plasma Wayland.
 
 | Workflow | Installed QEMU result |
 | --- | --- |
@@ -75,6 +75,14 @@ QEMU ran an installed copy of `furrbyte-developer-beta1-x86_64.iso` (SHA-256 `49
 | Archive | Used Dolphin's **Extract here** action before and after reboot. The extracted file matched the original byte for byte. |
 
 ### ASUS TUF Gaming F17 FX707ZC4, 2026-12-05
+
+A private KWin virtual display on the laptop kept the test windows and test Flatpak installation separate from the user's session.
+
+| Workflow | Result on the installed ASUS |
+| --- | --- |
+| Discover and photos | Installed Gwenview 26.08.3 with Discover's **Install from Flathub (user)** button. Gwenview opened the 480 × 270 test PNG. |
+| Documents | LibreOffice 26.8.3.1 saved a Writer document as ODT and exported that ODT to PDF in headless mode. Okular 26.08.3 displayed the expected text on the page. |
+| Video | VLC 3.0.24 decoded MPEG-4 video and AAC audio to the end of the MP4. Video used the private XWayland display and audio used a dummy output. Speaker output was outside this check. |
 
 The installed system ran Plasma Wayland on Btrfs with a working Wi-Fi connection. With the NVIDIA 580.196.11 open kernel module and video memory preservation enabled, the kernel logged a missing NVIDIA procfs suspend operation on PCI device `0000:01:00.0`.
 
