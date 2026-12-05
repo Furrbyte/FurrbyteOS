@@ -9,6 +9,8 @@
 | Everyday desktop tools | Ark, KCalc, KCharSelect and Filelight | `sudo furpkg install furrbyte-desktop-tools` |
 | Terminal and development tools | `jq`, `tmux` and `htop` | `sudo furpkg install furrbyte-cli-tools` |
 | Hardware diagnostics | `lspci` from `pciutils` and `lsusb` from `usbutils` | `sudo furpkg install furrbyte-hardware-tools` |
+| SSH client | `ssh`, `scp`, `sftp` and key management | `sudo furpkg install openssh-client` |
+| SSH server | `sshd.service`, SFTP subsystem and SSH client | `sudo furpkg install openssh-server` |
 
 Run `sudo furpkg update` to refresh package metadata. You can install each tool by package name. The optional groups are signed `.fur` packages with dependency lists. They use the existing TUF repository and dependency resolver. See the [everyday software guide](../docs/development/daily-use.md) for installing office and media applications through Discover.
 
@@ -17,11 +19,15 @@ Run `sudo furpkg update` to refresh package metadata. You can install each tool 
 - [`packages/core/gzip/recipe.toml`](core/gzip/recipe.toml) — Declarative recipe metadata (`schema_version = 1`, upstream source IDs from `sources.lock`, build/runtime dependencies, phases `prepare`/`build`/`check`/`install`, normalized ownership `0:0`, `SOURCE_DATE_EPOCH`, expected outputs and ELF binaries).
 - [`packages/core/gzip/build.sh`](core/gzip/build.sh) — Phase-driven Bash recipe executed inside an offline, read-only-rootfs sandbox by `build/scripts/build-package.sh` / `furrbyte_build build-package`.
 
+The same runner builds bzip2, xz, zlib and [file](core/file/recipe.toml). The file recipe checks its freshly compiled signature database against text and ELF inputs. `package-dag` orders the recipes using their declared dependencies.
+
 ## Building optional tools
 
 Download the release archives from upstream. The [build recipe](optional/build.sh) lists their filenames and SHA-256 digests and verifies all sources before extracting them. Run `bash packages/optional/build.sh SOURCE_DIR STAGES_DIR` in the Furrbyte native builder with a fresh staging directory. [The packaging script](optional/pack.py) signs the resulting stages and package groups using local development keys.
 
 The [desktop recipe](optional/build-desktop.sh) builds the KDE tools, libarchive and libzip. Stage `package-manager/gui` in the same output directory under `furrbyte-pkg-gui`, then package the desktop batch with `pack.py --desktop`. The desktop build pins [KDE Gear](https://kde.org/info/releases-26.08.3/), [libarchive](https://github.com/libarchive/libarchive/releases/tag/v3.8.11), and [libzip](https://libzip.org/download/) releases by SHA-256.
+
+Run `bash packages/optional/build-openssh.sh SOURCE_DIR FRESH_STAGES_DIR` in the native Furrbyte builder with PAM and OpenSSL headers, then sign both stages with `pack.py --openssh`. The recipe verifies the [OpenSSH portable release](https://www.openssh.org/releasenotes.html) tarball and creates host keys on the installed machine at service startup. See the [SSH setup guide](../docs/development/daily-use.md#ssh-access-from-another-computer).
 
 - [jq releases](https://github.com/jqlang/jq/releases)
 - [tmux releases](https://github.com/tmux/tmux/releases)

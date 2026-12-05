@@ -21,6 +21,19 @@ GROUPS = (
     ("furrbyte-hardware-tools", "Optional PCI and USB inspection utilities", ["pciutils", "usbutils"]),
 )
 
+SSH_PACKAGES = (
+    ("openssh-client", "10.6p2", "OpenSSH client, scp, sftp and key management", "SSH-OpenSSH",
+     ["glibc", "openssl", "zlib"], False),
+    ("openssh-server", "10.6p2", "OpenSSH server with SFTP and a systemd service", "SSH-OpenSSH",
+     ["bash", "furrbyte-branding", "furrbyte-seed-core", "gawk", "glibc", "libxcrypt", "linux-pam",
+      "openssh-client >= 10.6p2-1", "openssl", "shadow", "systemd", "util-linux", "zlib"], False),
+)
+
+SSH_CONFIGS = {
+    "openssh-client": ["etc/ssh/ssh_config"],
+    "openssh-server": ["etc/pam.d/sshd", "etc/ssh/moduli", "etc/ssh/sshd_config"],
+}
+
 GLVND_MESA = "mesa >= 26.3.1-3"
 
 DESKTOP_PACKAGES = (
@@ -68,11 +81,15 @@ def main() -> None:
     parser.add_argument("--furpkg", required=True, type=Path)
     parser.add_argument("--sign-key", required=True, type=Path)
     parser.add_argument("--pubkey", required=True, type=Path)
-    parser.add_argument("--desktop", action="store_true", help="Package the desktop applications and software center")
+    batch = parser.add_mutually_exclusive_group()
+    batch.add_argument("--desktop", action="store_true", help="Package the desktop applications and software center")
+    batch.add_argument("--openssh", action="store_true", help="Package the OpenSSH client and server")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
 
     packages, groups = (DESKTOP_PACKAGES, DESKTOP_GROUPS) if args.desktop else (PACKAGES, GROUPS)
+    if args.openssh:
+        packages, groups = SSH_PACKAGES, ()
     for name, _, dependencies in groups:
         group = args.stages / name / "usr/share/furrbyte/package-groups"
         group.mkdir(parents=True, exist_ok=True)
@@ -98,6 +115,8 @@ def main() -> None:
             "triggers": ["ldconfig"] if library else [],
         }
         metadata = args.output / f"{name}.toml"
+        if name in SSH_CONFIGS:
+            fields["config_files"] = SSH_CONFIGS[name]
         metadata.write_text(
             "".join(f"{key} = {json.dumps(value)}\n" for key, value in fields.items()), encoding="utf-8"
         )

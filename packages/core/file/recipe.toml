@@ -1,0 +1,32 @@
+schema_version = 1
+
+[package]
+name = "file"
+version = "5.46"
+release = 1
+arch = "x86_64"
+license = "BSD-2-Clause"
+description = "File type identification utility, libmagic and signature database"
+homepage = "https://www.darwinsys.com/file/"
+
+[inputs]
+sources = ["file"]
+patches = []
+
+[dependencies]
+build = ["bash", "gcc", "make"]
+runtime = ["glibc", "bzip2", "xz", "zlib", "zstd"]
+
+[build]
+script = "build.sh"
+phases = ["prepare", "build", "check", "install"]
+check_required = true
+source_date_epoch = 1744156800
+default_owner = "root"
+default_group = "root"
+default_uid = 0
+default_gid = 0
+
+[verification]
+expected_files = ["usr/bin/file", "usr/lib/libmagic.so.1", "usr/share/misc/magic.mgc"]
+elf_binaries = ["usr/bin/file", "usr/lib/libmagic.so.1.0.0"]
