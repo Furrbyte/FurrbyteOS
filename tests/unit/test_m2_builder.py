@@ -29,6 +29,37 @@ REAL_GZIP_RECIPE = REAL_REPO / "packages" / "core" / "gzip" / "recipe.toml"
 REAL_KEYRINGS = REAL_REPO / "bootstrap" / "manifests" / "keyrings"
 
 
+@pytest.mark.skipif(not os.environ.get("FURRBYTE_QA_ROOTFS"), reason="requires rootless Podman mounts")
+def test_dependency_layers_shadow_base_without_modifying_it(tmp_path: Path) -> None:
+    base, first, second = [tmp_path / name for name in ("base", "first", "second")]
+    for path in (base, first, second):
+        path.mkdir()
+    (base / "library").write_text("bootstrap")
+    (first / "library").write_text("rebuilt")
+    (second / "header").write_text("consumer header")
+    program = """
+import errno, sys
+from pathlib import Path
+from furrbyte_build.batch import dependency_root
+base, first, second = map(Path, sys.argv[1:])
+with dependency_root(base, [first, second], base.parent) as root:
+    assert (root / "library").read_text() == "rebuilt"
+    assert (root / "header").read_text() == "consumer header"
+    try:
+        (root / "library").write_text("changed")
+    except OSError as exc:
+        assert exc.errno == errno.EROFS
+    else:
+        raise AssertionError("writable dependency layer")
+assert not root.exists()
+"""
+    subprocess.run(["podman", "unshare", "unshare", "--mount", "--propagation", "private",
+                    "python3", "-c", program, str(base), str(first), str(second)], check=True,
+                   env={**os.environ, "PYTHONPATH": str(REAL_REPO / "build/engine")})
+    assert (base / "library").read_text() == "bootstrap"
+    assert not (base / "header").exists()
+
+
 def _make_demo_workspace_and_lock(tmp_path: Path, *, corrupt_source: bool = False) -> tuple[Path, Path, Path, Path]:
     ws = tmp_path / "ws"
     for sub in ("sources", "rootfs", "work", "artifacts", "logs", "cache"):
@@ -316,6 +347,8 @@ def test_resolve_package_dag_real_catalog_missing_and_cycle(tmp_path: Path) -> N
     order = res["build_order"]
     assert set(order) >= {"bzip2", "file", "gzip", "xz", "zlib"}
     assert all(order.index(dep) < order.index("file") for dep in ("bzip2", "xz", "zlib"))
+    assert res["dependencies"]["file"] == ["bzip2", "xz", "zlib"]
+    assert Path(res["recipe_paths"]["file"]).samefile(repo_root / "packages/core/file/recipe.toml")
 
     # Missing dependency must fail cleanly with explanation
     res_missing = resolve_package_dag(repo_root / "packages", known_provided=set())

@@ -915,9 +915,10 @@ def analyze_readelf_output(
     }
 
 
-def analyze_loader_list_output(list_output: str, *, lfs_root: str) -> dict[str, Any]:
-    """Verify `--list` output of the target dynamic linker resolves all DSOs under `lfs_root`."""
+def analyze_loader_list_output(list_output: str, *, lfs_root: str, staging_lib: str | None = None) -> dict[str, Any]:
+    """Verify target DSO resolution against the sysroot and optional package library directory."""
     lfs_prefix = lfs_root.rstrip("/") + "/"
+    prefixes = (lfs_prefix, staging_lib.rstrip("/") + "/") if staging_lib else (lfs_prefix,)
     resolved: list[str] = []
     errors: list[str] = []
     for raw_line in list_output.splitlines():
@@ -932,7 +933,7 @@ def analyze_loader_list_output(list_output: str, *, lfs_root: str) -> dict[str, 
             path_part = rhs.split("(", 1)[0].strip()
             if path_part:
                 resolved.append(path_part)
-                if not path_part.startswith(lfs_prefix):
+                if not path_part.startswith(prefixes):
                     errors.append(f"Target loader resolved DSO outside Furrbyte sysroot: {line}")
 
     if not any(p.startswith(lfs_prefix) and p.endswith("/libc.so.6") for p in resolved):

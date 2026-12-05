@@ -202,6 +202,15 @@ def validate_workspace(
     effective_uid = uid
     if effective_uid is None and effective_os != "Windows" and hasattr(os, "getuid"):
         effective_uid = os.getuid()
+        if effective_uid == 0 and effective_os == "Linux":
+            # Rootless Podman maps namespace uid 0 to the invoking host user.
+            # Keep rejecting host root and maps that contain host uid 0.
+            try:
+                ranges = [tuple(map(int, line.split())) for line in Path("/proc/self/uid_map").read_text().splitlines()]
+                if ranges and all(outside > 0 for _, outside, _ in ranges):
+                    effective_uid = next(outside for inside, outside, _ in ranges if inside == 0)
+            except (OSError, ValueError, StopIteration):
+                pass
     if effective_os != "Windows" and effective_uid == 0 and not allow_root:
         errors.append("Refusing workspace operations as host root (uid == 0).")
 

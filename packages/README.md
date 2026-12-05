@@ -21,6 +21,16 @@ Run `sudo furpkg update` to refresh package metadata. You can install each tool 
 
 The same runner builds bzip2, xz, zlib and [file](core/file/recipe.toml). The file recipe checks its freshly compiled signature database against text and ELF inputs. `package-dag` orders the recipes using their declared dependencies.
 
+On the Linux builder, run this from the checkout to build `file` and its dependencies:
+
+```sh
+bash build/scripts/build-packages.sh --workspace ~/furrbyte-workspace --fetch file
+```
+
+Omit `file` to build the full catalog. The command uses the native rootfs at `work/rootfs-m2-base` and the packer at `artifacts/m3/furpkg` under the workspace. Each consumer sees the staged outputs of its transitive dependencies over the read-only base. Their manifest hashes enter its cache key. The final output directory contains the archives, package metadata and `batch.json` with SHA-256 digests and the dependencies used for each build. It appears under `artifacts/m2/batches` only after every package succeeds.
+
+The [M2 package workflow](../.github/workflows/m2-packages.yml) runs the full catalog on GitHub-hosted Linux runners. It reconstructs the toolchain from pinned public Furrbyte archives, then uploads the unsigned `m2-packages-x86_64` development artifact. Repository signing remains a separate release step.
+
 ## Building optional tools
 
 When staging `nvidia-utils 580.196.11`, run `bash packages/optional/install-nvidia-sleep.sh EXTRACTED_NVIDIA_DRIVER NVIDIA_UTILS_STAGE` before signing. Release 5 adds the matching NVIDIA suspend, hibernate and resume units, the VT-switch helper and the system-sleep hook. Declare `bash`, `kbd`, `systemd` and `util-linux` alongside the existing graphics dependencies. The vendor unit links attach the helpers to the corresponding systemd sleep transactions on install and upgrade.

@@ -8,7 +8,7 @@
 
 ## Developer Beta 1
 
-The current HTTPS catalog is TUF v65 with 393 signed archive entries for 383 distinct package names. The updated Software Center and desktop tools depend on the Mesa release that provides GLVND. The [everyday software guide](daily-use.md) records graphical installs and updates, documents and PDF, local media, photos, and Dolphin extraction tested on an installed and rebooted Beta 1 QEMU guest. The corresponding laptop checks are pending.
+At TUF v65 the HTTPS catalog contained 393 signed archives for 383 distinct package names. The updated Software Center and desktop tools depend on the Mesa release that provides GLVND. The everyday software guide records the full QEMU desktop checks and the Discover, document and media checks on an installed ASUS TUF F17. [Everyday software test results](daily-use.md)
 
 The [VMware fix image](../../iso/README.md#vmware-workstation) was tested on 2026-12-04 in VMware Workstation with UEFI and 3D acceleration disabled. The graphical installer listed all three virtual disks (LSI Logic Parallel, LSI Logic SAS, and SATA) and displayed the pointer. The installed system booted from the encrypted LSI Logic Parallel disk with the ISO disconnected and reached SDDM with the software cursor enabled. A separate QEMU/KVM Plasma session retained its default cursor configuration. All 360 embedded package signatures were verified. Only the kernel and branding packages changed from the original Beta 1 ISO.
 

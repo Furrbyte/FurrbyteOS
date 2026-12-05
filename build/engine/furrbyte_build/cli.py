@@ -9,6 +9,7 @@ from typing import Sequence
 
 from furrbyte_build.host_check import run_host_check
 from furrbyte_build.m2_builder import (
+    DEFAULT_BASE_PACKAGES,
     DEFAULT_M2_JOBS,
     build_package,
     compare_m2_manifests,
@@ -238,7 +239,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dag.add_argument(
         "--provided",
         action="append",
-        default=["glibc", "bash", "gcc", "make", "sed"],
+        default=list(DEFAULT_BASE_PACKAGES),
         help="Base bootstrap packages already present in target rootfs.",
     )
     p_dag.add_argument("--json", action="store_true", help="Output JSON report to stdout.")
