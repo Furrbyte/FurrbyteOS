@@ -73,3 +73,11 @@ QEMU ran an installed copy of `furrbyte-developer-beta1-x86_64.iso` (SHA-256 `49
 | Documents and PDF | Saved an ODT and exported a PDF in Writer. Reopened the PDF in Okular after reboot. Writer offered recovery when rebooted with the document open, and the saved file checksum matched. After closing Writer and rebooting again, the ODT opened directly. |
 | Video and photo | Played a local MP4 in VLC with both audio channels active on the virtual output. Opened a PNG in Gwenview. Both checks passed again after reboot. |
 | Archive | Used Dolphin's **Extract here** action before and after reboot. The extracted file matched the original byte for byte. |
+
+### ASUS TUF Gaming F17 FX707ZC4, 2026-12-05
+
+The installed system ran Plasma Wayland on Btrfs with a working Wi-Fi connection. With the NVIDIA 580.196.11 open kernel module and video memory preservation enabled, the kernel logged a missing NVIDIA procfs suspend operation on PCI device `0000:01:00.0`.
+
+Upgrading `nvidia-utils` from release 4 to 5 installed the upstream power-management helpers. A timed systemd suspend in `s2idle` mode completed, the RTC woke the laptop, and the NVIDIA resume unit finished successfully. SSH over Wi-Fi was reachable again. Systemd reported the existing AmneziaWG tunnel active after wake.
+
+An isolated IPv4 split-route test with `amneziawg-tools 3.1.20260812-3` added a route to table 51820 and removed the test interface successfully. The running kernel rejected the nftables connection-mark rules. To test those rules and IPv4/IPv6 FIB lookups against a candidate kernel, run `bash tests/boot/check-awg-netfilter.sh BZIMAGE FURRBYTE_ROOTFS` on a Linux builder with QEMU and cpio.
