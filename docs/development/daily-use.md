@@ -80,4 +80,6 @@ The installed system ran Plasma Wayland on Btrfs with a working Wi-Fi connection
 
 Upgrading `nvidia-utils` from release 4 to 5 installed the upstream power-management helpers. A timed systemd suspend in `s2idle` mode completed, the RTC woke the laptop, and the NVIDIA resume unit finished successfully. SSH over Wi-Fi was reachable again. Systemd reported the existing AmneziaWG tunnel active after wake.
 
-An isolated IPv4 split-route test with `amneziawg-tools 3.1.20260812-3` added a route to table 51820 and removed the test interface successfully. The running kernel rejected the nftables connection-mark rules. To test those rules and IPv4/IPv6 FIB lookups against a candidate kernel, run `bash tests/boot/check-awg-netfilter.sh BZIMAGE FURRBYTE_ROOTFS` on a Linux builder with QEMU and cpio.
+An isolated IPv4 split-route test with `amneziawg-tools 3.1.20260812-3` added a route to table 51820. Kernel release 6 rejected the nftables connection-mark rules. After the laptop rebooted on `furrbyte-linux-kernel 6.18.66-7`, the same test installed both mark rules, verified the route and removed the test interface. The NVIDIA modules loaded and SSH over Wi-Fi worked after reboot.
+
+QEMU also verified the release 7 initramfs could unlock a disposable LUKS2 volume and switch to its Btrfs root. Run `bash tests/boot/check-awg-netfilter.sh BZIMAGE FURRBYTE_ROOTFS` on a Linux builder with QEMU and cpio to test connection marks and IPv4/IPv6 FIB lookups against another kernel.
