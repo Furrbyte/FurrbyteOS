@@ -15,6 +15,12 @@
 | System, storage and archives | `lsof`, `dmidecode`, `nvme-cli`, `smartmontools`, `gptfdisk`, `ntfs-3g`, `unzip`, `zip`, `7zip`, `age`, `restic`, `distrobox` | `sudo furpkg install furrbyte-sys-tools` |
 | GPU and Wayland diagnostics | `nvtop`, `vulkan-tools`, `wayland-utils`, `wl-clipboard` | `sudo furpkg install furrbyte-gpu-tools` |
 | Languages and runtimes | `go`, `nodejs`, `rust`, `uv` | `sudo furpkg install furrbyte-languages` |
+| Power CLI and editors | `zellij`, `helix`, `yazi`, `lf`, `atuin`, `nushell`, `tealdeer`, `gum`, `fx`, `gron`, `sd`, `ouch`, `entr`, `watchexec`, `direnv`, `just`, `task`, `mise`, `figlet`, `cmatrix` | `sudo furpkg install furrbyte-power-cli` |
+| DevOps, containers and VPN | `kubectl`, `helm`, `k9s`, `tofu`, `lazydocker`, `dive`, `docker-compose`, `crun`, `fuse-overlayfs`, `trivy`, `sops`, `cosign`, `hadolint`, `cloudflared`, `tailscale`, `syncthing` | `sudo furpkg install furrbyte-devops` |
+| Languages, DB and code tools | `bun`, `deno`, `zig`, `openjdk`, `duckdb`, `ruff`, `biome`, `shellcheck`, `mold`, `ccache`, `ast-grep`, `difftastic`, `gitui`, `tig`, `onefetch` | `sudo furpkg install furrbyte-code-tools` |
+| Web servers and HTTP/TLS | `nginx`, `valkey`, `miniserve`, `xh`, `oha`, `hey`, `grpcurl`, `mkcert`, `step`, `aria2` | `sudo furpkg install furrbyte-web-servers` |
+| Media, docs and Wayland capture | `imagemagick`, `pandoc`, `typst`, `grim`, `slurp`, `wtype` | `sudo furpkg install furrbyte-media-docs` |
+| Admin, benchmarks and security | `net-tools`, `traceroute`, `sysstat`, `iotop`, `hdparm`, `parted`, `fio`, `stress-ng`, `lshw`, `inxi`, `sshpass`, `autossh`, `sshfs`, `gping`, `proxychains-ng`, `pass`, `gopass`, `pwgen`, `gitleaks`, `ffuf` | `sudo furpkg install furrbyte-admin-security` |
 | SSH client | `ssh`, `scp`, `sftp` and key management | `sudo furpkg install openssh-client` |
 | SSH server | `sshd.service`, SFTP subsystem and SSH client | `sudo furpkg install openssh-server` |
 
@@ -47,7 +53,7 @@ The [desktop recipe](optional/build-desktop.sh) builds the KDE tools, libarchive
 
 Run `bash packages/optional/build-openssh.sh SOURCE_DIR FRESH_STAGES_DIR` in the native Furrbyte builder with PAM and OpenSSL headers, then sign both stages with `pack.py --openssh`. The recipe verifies the [OpenSSH portable release](https://www.openssh.org/releasenotes.html) tarball and creates host keys on the installed machine at service startup. See the [SSH setup guide](../docs/development/daily-use.md#ssh-access-from-another-computer).
 
-[The Wave 2 packaging script](optional/pack-wave2.py) packs, signs, and verifies the expanded daily-driver optional catalog (69 standalone tools/languages plus 6 curated `furrbyte-*` package groups), automatically discovering `/etc` `config_files` and attaching `ldconfig` triggers where needed.
+[The Wave 2 packaging script](optional/pack-wave2.py) packs, signs, and verifies the expanded daily-driver optional catalog (69 standalone tools/languages plus 6 curated `furrbyte-*` package groups), automatically discovering `/etc` `config_files` and attaching `ldconfig` triggers where needed. [The Wave 3 packaging script](optional/pack-wave3.py) adds 87 more popular Linux applications, runtimes, DevOps/container tools, web/cache servers and utilities plus 6 more `furrbyte-*` package groups.
 
 - [jq releases](https://github.com/jqlang/jq/releases)
 - [tmux releases](https://github.com/tmux/tmux/releases)
