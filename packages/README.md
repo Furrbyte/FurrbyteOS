@@ -9,6 +9,12 @@
 | Everyday desktop tools | Ark, KCalc, KCharSelect and Filelight | `sudo furpkg install furrbyte-desktop-tools` |
 | Terminal and development tools | `jq`, `tmux` and `htop` | `sudo furpkg install furrbyte-cli-tools` |
 | Hardware diagnostics | `lspci` from `pciutils` and `lsusb` from `usbutils` | `sudo furpkg install furrbyte-hardware-tools` |
+| Developer tools | `git`, `gdb`, `strace`, `neovim`, `vim`, `nano`, `micro`, `lazygit`, `gh`, `git-delta`, `hyperfine`, `tokei`, `shfmt` | `sudo furpkg install furrbyte-dev-tools` |
+| Modern CLI and shells | `ripgrep`, `fd`, `bat`, `eza`, `fzf`, `zoxide`, `starship`, `dust`, `duf`, `procs`, `bottom`, `yq`, `glow`, `tree`, `ncdu`, `pv`, `mc`, `screen`, `zsh`, `fish` | `sudo furpkg install furrbyte-modern-cli` |
+| Networking and cloud | `wget`, `rsync`, `nmap`, `mtr`, `tcpdump`, `iperf3`, `socat`, `whois`, `ethtool`, `doggo`, `curlie`, `croc`, `rclone`, `caddy`, `wireguard-tools` | `sudo furpkg install furrbyte-net-tools` |
+| System, storage and archives | `lsof`, `dmidecode`, `nvme-cli`, `smartmontools`, `gptfdisk`, `ntfs-3g`, `unzip`, `zip`, `7zip`, `age`, `restic`, `distrobox` | `sudo furpkg install furrbyte-sys-tools` |
+| GPU and Wayland diagnostics | `nvtop`, `vulkan-tools`, `wayland-utils`, `wl-clipboard` | `sudo furpkg install furrbyte-gpu-tools` |
+| Languages and runtimes | `go`, `nodejs`, `rust`, `uv` | `sudo furpkg install furrbyte-languages` |
 | SSH client | `ssh`, `scp`, `sftp` and key management | `sudo furpkg install openssh-client` |
 | SSH server | `sshd.service`, SFTP subsystem and SSH client | `sudo furpkg install openssh-server` |
 
@@ -40,6 +46,8 @@ Download the release archives from upstream. The [build recipe](optional/build.s
 The [desktop recipe](optional/build-desktop.sh) builds the KDE tools, libarchive and libzip. Stage `package-manager/gui` in the same output directory under `furrbyte-pkg-gui`, then package the desktop batch with `pack.py --desktop`. The desktop build pins [KDE Gear](https://kde.org/info/releases-26.08.3/), [libarchive](https://github.com/libarchive/libarchive/releases/tag/v3.8.11), and [libzip](https://libzip.org/download/) releases by SHA-256.
 
 Run `bash packages/optional/build-openssh.sh SOURCE_DIR FRESH_STAGES_DIR` in the native Furrbyte builder with PAM and OpenSSL headers, then sign both stages with `pack.py --openssh`. The recipe verifies the [OpenSSH portable release](https://www.openssh.org/releasenotes.html) tarball and creates host keys on the installed machine at service startup. See the [SSH setup guide](../docs/development/daily-use.md#ssh-access-from-another-computer).
+
+[The Wave 2 packaging script](optional/pack-wave2.py) packs, signs, and verifies the expanded daily-driver optional catalog (69 standalone tools/languages plus 6 curated `furrbyte-*` package groups), automatically discovering `/etc` `config_files` and attaching `ldconfig` triggers where needed.
 
 - [jq releases](https://github.com/jqlang/jq/releases)
 - [tmux releases](https://github.com/tmux/tmux/releases)
